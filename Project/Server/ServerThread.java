@@ -10,6 +10,7 @@ import java.util.Objects;
 import Project.Common.Constants;
 import Project.Common.Payload;
 import Project.Common.PayloadType;
+import Project.Common.ConnectionPayload;
 import Project.Common.User;
 import Project.Common.UserListPayload;
 import Project.Common.LoggerUtil;
@@ -62,6 +63,11 @@ public class ServerThread extends Thread {
             user = new User(clientId, null);
         }
         return user;
+    }
+
+    /** True once this connection has sent its name and been registered. */
+    private boolean isRegistered() {
+        return user != null && user.getClientName() != null;
     }
 
     /** Write a diagnostic labeled with this client's identity. */
@@ -198,6 +204,31 @@ public class ServerThread extends Thread {
         return sendToClient(payload);
     }
 
+    /** Confirm this client's ID and name to it, as CLIENT_ID. */
+    protected boolean sendClientId() {
+        ConnectionPayload payload = new ConnectionPayload();
+        payload.setPayloadType(PayloadType.CLIENT_ID);
+        payload.setClientId(getClientId());
+        payload.setClientName(getUser().getClientName());
+        return sendToClient(payload);
+    }
+
+    /** Send the list of users already connected, as SERVER_SYNC. */
+    protected boolean sendServerSync(List<User> users) {
+        UserListPayload payload = new UserListPayload(users);
+        payload.setPayloadType(PayloadType.SERVER_SYNC);
+        return sendToClient(payload);
+    }
+
+    /** Tell this client that someone joined, as SERVER_JOIN. */
+    protected boolean sendServerJoin(User user) {
+        ConnectionPayload payload = new ConnectionPayload();
+        payload.setPayloadType(PayloadType.SERVER_JOIN);
+        payload.setClientId(user.getClientId());
+        payload.setClientName(user.getClientName());
+        return sendToClient(payload);
+    }
+
     /**
      * Called by Server on each remaining recipient's handler after a departure.
      * Uses sendMessage() to bundle the departure as display text at this stage.
@@ -206,7 +237,10 @@ public class ServerThread extends Thread {
      * @return true if sendMessage() completed the local write
      */
     protected boolean sendLeaveNotice(User user) {
-        return sendMessage(user.getClientId(), "Server: " + user.getDisplayName() + " disconnected");
+        Payload payload = new Payload();
+        payload.setPayloadType(PayloadType.SERVER_LEAVE);
+        payload.setClientId(user.getClientId());
+        return sendToClient(payload);
     }
 
     /**

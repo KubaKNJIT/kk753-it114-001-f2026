@@ -82,20 +82,34 @@ public enum Server {
         if (!client.isRunning()) {
             return;
         }
+        if (!client.sendClientId()) {
+            client.disconnect();
+            return;
+        }
+        if (!syncExistingUsersTo(client) || !client.isRunning()){
+            return;
+        }
+
         connectedClients.put(client.getClientId(), client);
-        handleClientConnected(client);
+        sendServerJoin(client);
     }
 
-    protected synchronized void handleClientConnected(ServerThread client) {
-        sendBroadcast(Constants.DEFAULT_CLIENT_ID, "Server: " + client.getDisplayName() + " connected");
-        sendClientId(client);
+    /** Send the newcomer everyone who is already connected. */
+    private boolean syncExistingUsersTo(ServerThread recipient) {
+        List<User> users = new ArrayList<>();
+        for (ServerThread existing : connectedClients.values()) {
+            users.add(existing.getUser());
+        }
+        if (!recipient.sendServerSync(users)) {
+            recipient.disconnect();
+            return false;
+        }
+        return true;
     }
 
-    private void sendClientId(ServerThread requester) {
-        Payload payload = new Payload();
-        payload.setPayloadType(PayloadType.CLIENT_ID);
-        payload.setClientId(requester.getClientId());
-        requester.sendToClient(payload);
+    /** Tell every client, including the newcomer, that this user joined. */
+    private void sendServerJoin(ServerThread client) {
+        sendOrDisconnect(recipient -> recipient.sendServerJoin(client.getUser()));
     }
 
     /** Close this connection and queue one leave event on its first removal. */

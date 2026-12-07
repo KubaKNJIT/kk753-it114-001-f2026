@@ -36,6 +36,7 @@ public enum Client {
     private boolean isRunning = true;
     private String clientName;
     private long clientId = Constants.DEFAULT_CLIENT_ID;
+    private final java.util.concurrent.ConcurrentHashMap<Long, User> knownUsers = new java.util.concurrent.ConcurrentHashMap<>();
 
     private enum Command {
         USERS("/users"), REVERSE("/reverse"), SET_NAME("/name"), CONNECT("/connect"), DISCONNECT("/disconnect"),
@@ -146,10 +147,8 @@ public enum Client {
                 return true;
 
             case USERS:
-                Payload usersPayload = new Payload();
-                usersPayload.setPayloadType(PayloadType.USERS);
-                usersPayload.setClientId(clientId);
-                sendToServer(usersPayload);
+                LoggerUtil.INSTANCE.info("Known clients:");
+                knownUsers.values().forEach(user -> LoggerUtil.INSTANCE.info(user.getDisplayName()));
                 return true;
             case REVERSE:
                 sendReverse(arguments);
@@ -200,6 +199,15 @@ public enum Client {
         Payload payload = new Payload();
         payload.setPayloadType(PayloadType.DISCONNECT);
         payload.setClientId(clientId);
+        sendToServer(payload);
+    }
+
+    /** Send a simple request with an optional message. */
+    private void sendAction(PayloadType type, String message) throws IOException {
+        Payload payload = new Payload();
+        payload.setPayloadType(type);
+        payload.setClientId(clientId);
+        payload.setMessage(message);
         sendToServer(payload);
     }
 
@@ -270,16 +278,53 @@ public enum Client {
             case REVERSE:
                 processReverse(payload);
                 break;
+            case SERVER_SYNC:
+                processServerSync((UserListPayload) payload );
+                break;
             case CLIENT_ID:
-                clientId = payload.getClientId();
-                LoggerUtil.INSTANCE.info(TextFX.colorize(
-                        "Connected as " + clientName + "#" + clientId, TextFX.Color.GREEN));
+                processClientId((ConnectionPayload) payload);
+                break;
+            case SERVER_JOIN:
+                processServerJoin((ConnectionPayload) payload);
+                break;
+            case SERVER_LEAVE:
+                processServerLeave(payload);
                 break;
             default:
                 break;
         }
     }
 
+    /** Fill the local list with users who were already connected. */
+    private void processServerSync(UserListPayload userList) {
+        for (User user : userList.getUsers()) {
+            knownUsers.put(user.getClientId(), user);
+        }
+    }
+
+    /** Save the ID the server gave this client. */
+    private void processClientId(ConnectionPayload confirmation) {
+        clientId = confirmation.getClientId();
+        knownUsers.put(clientId, new User(clientId, confirmation.getClientName()));
+        LoggerUtil.INSTANCE.info(TextFX.colorize(
+                "Connected as " + confirmation.getClientName() + "#" + clientId, TextFX.Color.GREEN));
+    }
+
+    /** Add a newcomer to the local list. */
+    private void processServerJoin(ConnectionPayload connection) {
+        User user = new User(connection.getClientId(), connection.getClientName());
+        knownUsers.putIfAbsent(user.getClientId(), user);
+        LoggerUtil.INSTANCE.info(TextFX.colorize(user.getDisplayName() + " joined", TextFX.Color.GREEN));
+    }
+
+    /** Remove someone who left from the local list. */
+    private void processServerLeave(Payload payload) {
+        User user = knownUsers.remove(payload.getClientId());
+        if (user != null) {
+            LoggerUtil.INSTANCE.info(TextFX.colorize(user.getDisplayName() + " left", TextFX.Color.YELLOW));
+        }
+    }
+    
     /**
      * Called by processPayload() for the server's USERS reply.
      * Reads User records and marks the recipient's own entry with "you".
@@ -332,6 +377,8 @@ public enum Client {
         if (server == connection) {
             server = null;
             out = null;
+            clientId = Constants.DEFAULT_CLIENT_ID;
+            knownUsers.clear();
             // System.out.println("Disconnected");
             LoggerUtil.INSTANCE.info(TextFX.colorize("Disconnected", TextFX.Color.YELLOW));
         }
