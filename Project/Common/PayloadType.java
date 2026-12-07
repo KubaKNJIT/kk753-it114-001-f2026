@@ -13,5 +13,10 @@ public enum PayloadType {
     CLIENT_ID,
     SERVER_JOIN,
     SERVER_LEAVE,
-    SERVER_SYNC
+    SERVER_SYNC,
+    //kk753, 12/07/2026
+    READY,
+    RESET,
+    PLAYER_READY_STATUS,
+    GAME_PHASE_SYNC
 }
