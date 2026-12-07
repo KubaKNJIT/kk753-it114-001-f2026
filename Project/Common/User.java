@@ -10,6 +10,7 @@ public class User implements java.io.Serializable {
     private final String clientName;
     // kk753 12/07/2026
     private volatile boolean ready;
+    private transient String choice;
 
     public User(long clientId, String clientName) {
         this.clientId = clientId;
@@ -43,7 +44,80 @@ public class User implements java.io.Serializable {
     public void setReady(boolean ready) {
         this.ready = ready;
     }
-    
+
+    // kk753 12/07/2026 - score, pick and elimination accessors
+    /**
+     * Report the public total calculated by GameServer.
+     * 
+     * @return this player's current session points
+     */
+    public int getPoints() {
+        return points;
+    }
+
+    /**
+     * Set GameServer's total on the server or apply a score update on a client.
+     * 
+     * @param points this player's current session total
+     */
+    public void setPoints(int points) {
+        this.points = points;
+    }
+
+    /**
+     * Report whether this player picked this round, without revealing the pick.
+     * 
+     * @return true after a valid pick this round
+     */
+    public boolean isSubmitted() {
+        return submitted;
+    }
+
+    /**
+     * Record pick completion on the server or apply its update on a client.
+     * 
+     * @param submitted whether this player picked this round
+     */
+    public void setSubmitted(boolean submitted) {
+        this.submitted = submitted;
+    }
+
+    /**
+     * Report whether this player is out of the current session.
+     * 
+     * @return true once eliminated
+     */
+    public boolean isEliminated() {
+        return eliminated;
+    }
+
+    /**
+     * Set elimination on the server or apply its update on a client.
+     * 
+     * @param eliminated whether this player is out of the session
+     */
+    public void setEliminated(boolean eliminated) {
+        this.eliminated = eliminated;
+    }
+
+    /**
+     * Read the server-side pick for battle evaluation.
+     * 
+     * @return "r", "p" or "s", or null when none is stored
+     */
+    public String getChoice() {
+        return choice;
+    }
+
+    /**
+     * Called by GameServer to record or clear this round's pick.
+     * 
+     * @param choice "r", "p" or "s", or null to clear it
+     */
+    public void setChoice(String choice) {
+        this.choice = choice;
+    }
+
     @Override
     public String toString() {
         return getDisplayName();
