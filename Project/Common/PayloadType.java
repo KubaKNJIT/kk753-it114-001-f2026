@@ -22,6 +22,7 @@ public enum PayloadType {
     POINTS,
     PICK,
     PICK_CONFIRM,
+    PICK_STATUS,
     ROUND_SYNC,
     ELIMINATED
 }
