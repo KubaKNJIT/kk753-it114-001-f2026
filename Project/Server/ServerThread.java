@@ -96,7 +96,7 @@ public class ServerThread extends Thread {
         if (Constants.LOG_PAYLOADS) {
             LoggerUtil.INSTANCE.info(payload);
         }
-        
+
         if (payload == null || payload.getPayloadType() == null) {
             info("Ignoring an invalid payload");
             return;
@@ -114,7 +114,7 @@ public class ServerThread extends Thread {
             case CLIENT_CONNECT:
                 if (payload instanceof Project.Common.ConnectionPayload connection) {
                     setUserName(connection.getClientName());
-                    Server.INSTANCE.handleClientConnected(this);
+                    onInitialized();
                 }
                 break;
             case DISCONNECT:
@@ -275,7 +275,6 @@ public class ServerThread extends Thread {
                 try (ObjectInputStream input = new ObjectInputStream(connection.getInputStream())) {
                     connection.setSoTimeout(0);
                     isRunning = true;
-                    onInitialized();
                     while (isRunning) {
                         try {
                             processPayload((Payload) input.readObject());
