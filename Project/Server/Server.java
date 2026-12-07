@@ -30,6 +30,9 @@ public enum Server {
     private final List<ServerThread> disconnectedBuffer = new ArrayList<>();
     private volatile boolean isRunning = true;
     private volatile ServerSocket listener;
+    // kk753 12/07/2026 - the one game session; Server's lock guards all game
+    // changes
+    private final GameServer gameServer = new GameServer();
 
     /** Register resource cleanup for JVM shutdown. */
     private Server() {
@@ -91,6 +94,15 @@ public enum Server {
         }
 
         connectedClients.put(client.getClientId(), client);
+        // kk753 12/07/2026 - send the newcomer the current game phase and readiness
+        try {
+            gameServer.syncTo(client.getClientId());
+        } finally {
+            processDisconnectedBuffer();
+        }
+        if (connectedClients.get(client.getClientId()) != client || !client.isRunning()) {
+            return;
+        }
         sendServerJoin(client);
     }
 
@@ -142,6 +154,35 @@ public enum Server {
     protected synchronized void onServerThreadDisconnected(ServerThread client) {
         removeClient(client);
         processDisconnectedBuffer();
+    }
+
+    // kk753 12/07/2026 - forwards a registered client's /ready to GameServer
+    /**
+     * Forward a registered client's READY request to GameServer under the shared
+     * monitor.
+     */
+    protected synchronized void handleReady(ServerThread sender) {
+        if (connectedClients.get(sender.getClientId()) == sender) {
+            try {
+                gameServer.handleReady(sender.getUser());
+            } finally {
+                processDisconnectedBuffer();
+            }
+        }
+    }
+
+    // kk753 12/07/2026 - forwards a registered client's /reset to GameServer
+    /**
+     * Forward a registered client's RESET request; GameServer decides eligibility.
+     */
+    protected synchronized void handleReset(ServerThread sender) {
+        if (connectedClients.get(sender.getClientId()) == sender) {
+            try {
+                gameServer.handleReset(sender.getUser());
+            } finally {
+                processDisconnectedBuffer();
+            }
+        }
     }
 
     /**
@@ -213,14 +254,42 @@ public enum Server {
         processDisconnectedBuffer();
     }
 
+    // kk753 12/07/2026 - GameServer's way to send an update to every client
+    /**
+     * Called by GameServer under the Server lock to send an update to all clients.
+     * Failed connections enter the existing buffer, drained after the full game
+     * event.
+     *
+     * @param sendAction the ServerThread send method to invoke for each recipient
+     */
+    void sendGameAction(Function<ServerThread, Boolean> sendAction) {
+        sendPass(sendAction);
+    }
+
+    // kk753 12/07/2026 - GameServer's way to send an update to one client
+    /**
+     * Run a ServerThread send for one current connection; ignore a departed ID.
+     * A failed write removes the connection and queues its departure.
+     *
+     * @param recipientId the connection selected by GameServer
+     * @param sendAction  the endpoint send method with ordinary values
+     */
+    void sendTo(long recipientId, Function<ServerThread, Boolean> sendAction) {
+        ServerThread recipient = connectedClients.get(recipientId);
+        if (recipient != null && !sendAction.apply(recipient)) {
+            removeClient(recipient);
+        }
+    }
+
     /**
      * Finishes cleanup after a send pass or a connection-close callback.
      * Drains queued departures, including any further failures found while sending
      * leave notices, instead of starting a recursive cleanup call.
      */
-    private void processDisconnectedBuffer() {
+    void processDisconnectedBuffer() {
         while (!disconnectedBuffer.isEmpty()) {
             ServerThread departed = disconnectedBuffer.remove(0);
+            gameServer.onClientLeft(departed.getUser());
             LoggerUtil.INSTANCE.info("Removed " + departed.getDisplayName());
             sendLeaveNotice(departed);
         }

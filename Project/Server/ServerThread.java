@@ -14,6 +14,8 @@ import Project.Common.ConnectionPayload;
 import Project.Common.User;
 import Project.Common.UserListPayload;
 import Project.Common.LoggerUtil;
+import Project.Common.BoolPayload;
+import Project.Common.Phase;
 
 /** Owns one socket, its object streams, read loop, and resource cleanup. */
 public class ServerThread extends Thread {
@@ -126,6 +128,13 @@ public class ServerThread extends Thread {
             case DISCONNECT:
                 processDisconnect();
                 break;
+            // kk753 12/07/2026 - ready check requests
+            case READY:
+                processReady();
+                break;
+            case RESET:
+                processReset();
+                break;
             default:
                 info("Unsupported client message: " + payload.getPayloadType());
                 break;
@@ -153,6 +162,28 @@ public class ServerThread extends Thread {
      */
     private void processReverse(Payload payload) {
         Server.INSTANCE.handleReverseText(this, payload.getMessage() == null ? "" : payload.getMessage());
+    }
+
+    // kk753 12/07/2026 - passes /ready to Server once this client is registered
+    /**
+     * Pass this connection's READY request to Server.handleReady() after
+     * registration.
+     */
+    private void processReady() {
+        if (isRegistered()) {
+            Server.INSTANCE.handleReady(this);
+        }
+    }
+
+    // kk753 12/07/2026 - passes /reset to Server once this client is registered
+    /**
+     * Pass this connection's RESET request to Server.handleReset() after
+     * registration.
+     */
+    private void processReset() {
+        if (isRegistered()) {
+            Server.INSTANCE.handleReset(this);
+        }
     }
 
     /**
@@ -267,6 +298,36 @@ public class ServerThread extends Thread {
             info("Send failed: " + e.getMessage());
             return false;
         }
+    }
+
+    // kk753 12/07/2026 - tells this client the current game phase
+    /**
+     * Bundle GameServer's public phase for this recipient.
+     * 
+     * @param phase the authoritative session phase
+     * @return true after a local write, not client acknowledgment
+     */
+    protected boolean sendGamePhase(Phase phase) {
+        Payload payload = new Payload();
+        payload.setPayloadType(PayloadType.GAME_PHASE_SYNC);
+        payload.setMessage(phase.name());
+        return sendToClient(payload);
+    }
+
+    // kk753 12/07/2026 - tells this client whether one player is ready
+    /**
+     * Bundle one participant's public readiness for this recipient.
+     * 
+     * @param clientId the participant whose status changed
+     * @param ready    whether that participant is ready
+     * @return true after a local write, not client acknowledgment
+     */
+    protected boolean sendReadyStatus(long clientId, boolean ready) {
+        BoolPayload payload = new BoolPayload();
+        payload.setPayloadType(PayloadType.PLAYER_READY_STATUS);
+        payload.setClientId(clientId);
+        payload.setValue(ready);
+        return sendToClient(payload);
     }
 
     /**

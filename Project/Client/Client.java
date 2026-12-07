@@ -15,6 +15,7 @@ import Project.Common.PayloadType;
 import Project.Common.User;
 import Project.Common.UserListPayload;
 import Project.Common.TextFX;
+import Project.Common.BoolPayload;
 
 /**
  * Terminal input stays on the main thread; one background thread receives
@@ -40,7 +41,10 @@ public enum Client {
 
     private enum Command {
         USERS("/users"), REVERSE("/reverse"), SET_NAME("/name"), CONNECT("/connect"), DISCONNECT("/disconnect"),
-        QUIT("/quit");
+        QUIT("/quit"),
+        //kk753 12/07/2026 - ready check 
+        READY("/ready"), 
+        RESET("/reset");
 
         private final String trigger;
 
@@ -147,8 +151,17 @@ public enum Client {
                 return true;
 
             case USERS:
-                LoggerUtil.INSTANCE.info("Known clients:");
-                knownUsers.values().forEach(user -> LoggerUtil.INSTANCE.info(user.getDisplayName()));
+                // kk753 12/07/2026 - one log entry listing each known user and their readiness
+                StringBuilder builder = new StringBuilder("Known clients:\n");
+                knownUsers.values().forEach(user -> builder.append(
+                        user.getDisplayName() + (user.isReady() ? " [ready]" : " [not ready]") + "\n"));
+                LoggerUtil.INSTANCE.info(builder.toString());
+                return true;
+            case READY:
+                sendReady();
+                return true;
+            case RESET:
+                sendReset();
                 return true;
             case REVERSE:
                 sendReverse(arguments);
@@ -209,6 +222,26 @@ public enum Client {
         payload.setClientId(clientId);
         payload.setMessage(message);
         sendToServer(payload);
+    }
+
+    // kk753 12/07/2026 - asks to join the ready check; only the server confirms it
+    /**
+     * Send this client's READY intent; only the server confirms readiness.
+     * 
+     * @throws IOException if the request cannot be written to the server
+     */
+    private void sendReady() throws IOException {
+        sendAction(PayloadType.READY, null);
+    }
+
+    // kk753 12/07/2026 - asks to reset the session; GameServer checks eligibility
+    /**
+     * Send this client's RESET intent; GameServer checks participant eligibility.
+     * 
+     * @throws IOException if the request cannot be written to the server
+     */
+    private void sendReset() throws IOException {
+        sendAction(PayloadType.RESET, null);
     }
 
     /** Write through the current connection while preventing interleaved sends. */
@@ -290,8 +323,40 @@ public enum Client {
             case SERVER_LEAVE:
                 processServerLeave(payload);
                 break;
+            // kk753 12/07/2026 - game phase and readiness updates
+            case GAME_PHASE_SYNC:
+                processGamePhase(payload);
+                break;
+            case PLAYER_READY_STATUS:
+                processPlayerReadyStatus((BoolPayload) payload);
+                break;
             default:
                 break;
+        }
+    }
+
+    // kk753 12/07/2026 - shows the phase the server announced
+    /**
+     * Display the authoritative phase received by processPayload().
+     * 
+     * @param payload the public phase update
+     */
+    private void processGamePhase(Payload payload) {
+        LoggerUtil.INSTANCE.info("Game phase: " + payload.getMessage());
+    }
+
+    // kk753 12/07/2026 - updates a user's readiness in the local list
+    /**
+     * Apply the server's readiness update to the local User used by /users.
+     * 
+     * @param payload the participant ID and authoritative readiness value
+     */
+    private void processPlayerReadyStatus(BoolPayload payload) {
+        User user = knownUsers.get(payload.getClientId());
+        if (user != null) {
+            user.setReady(payload.getValue());
+            LoggerUtil.INSTANCE.info(user.getDisplayName()
+                    + (user.isReady() ? " ready" : " not ready"));
         }
     }
 
