@@ -12,6 +12,7 @@ import Project.Common.Payload;
 import Project.Common.PayloadType;
 import Project.Common.User;
 import Project.Common.UserListPayload;
+import Project.Common.LoggerUtil;
 
 /** Owns one socket, its object streams, read loop, and resource cleanup. */
 public class ServerThread extends Thread {
@@ -65,7 +66,7 @@ public class ServerThread extends Thread {
 
     /** Write a diagnostic labeled with this client's identity. */
     private void info(String message) {
-        System.out.println(getDisplayName() + ": " + message);
+        LoggerUtil.INSTANCE.info(getDisplayName() + ": " + message);
     }
 
     /** Notify the server that the streams are ready for communication. */
@@ -92,6 +93,10 @@ public class ServerThread extends Thread {
      * @param payload the request received from this handler's client
      */
     private void processPayload(Payload payload) {
+        if (Constants.LOG_PAYLOADS) {
+            LoggerUtil.INSTANCE.info(payload);
+        }
+        
         if (payload == null || payload.getPayloadType() == null) {
             info("Ignoring an invalid payload");
             return;

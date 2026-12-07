@@ -18,13 +18,21 @@ import Project.Common.User;
 public enum Server {
     INSTANCE;
 
+    static {
+        LoggerUtil.LoggerConfig config = new LoggerUtil.LoggerConfig();
+        config.setFileSizeLimit(2048 * 1024);
+        config.setFileCount(1);
+        config.setLogLocation("server.log");
+        LoggerUtil.INSTANCE.setConfig(config);
+    }
+
     private final ConcurrentHashMap<Long, ServerThread> connectedClients = new ConcurrentHashMap<>();
     private final List<ServerThread> disconnectedBuffer = new ArrayList<>();
     private volatile boolean isRunning = true;
     private volatile ServerSocket listener;
 
     /** Register resource cleanup for JVM shutdown. */
-    Server() {
+    private Server() {
         Runtime.getRuntime().addShutdownHook(new Thread(this::shutdown));
     }
 
@@ -32,7 +40,7 @@ public enum Server {
     private void start(int port) {
         try (ServerSocket serverSocket = new ServerSocket(port)) {
             listener = serverSocket;
-            System.out.println("Server listening on " + port);
+            LoggerUtil.INSTANCE.info("Server listening on " + port);
             while (isRunning) {
                 Socket client = serverSocket.accept();
                 // new ServerThread(client, this, this::onServerThreadInitialized).start();
@@ -162,7 +170,7 @@ public enum Server {
      */
     protected synchronized void handleReverseText(ServerThread sender, String text) {
         String message = sender.getDisplayName() + ": " + new StringBuilder(text).reverse();
-        sendBroadcast(sender.getClientId(), message);
+        sendOrDisconnect(recipient -> recipient.sendReverse(sender.getClientId(), message));
     }
 
     /**
@@ -199,7 +207,7 @@ public enum Server {
     private void processDisconnectedBuffer() {
         while (!disconnectedBuffer.isEmpty()) {
             ServerThread departed = disconnectedBuffer.remove(0);
-            System.out.println("Removed " + departed.getDisplayName());
+            LoggerUtil.INSTANCE.info("Removed " + departed.getDisplayName());
             sendLeaveNotice(departed);
         }
     }
