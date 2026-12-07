@@ -8,22 +8,38 @@ import java.net.Socket;
 import java.util.Scanner;
 
 import Project.Common.Constants;
+import Project.Common.LoggerUtil;
+import Project.Common.Payload;
+import Project.Common.ConnectionPayload;
+import Project.Common.PayloadType;
+import Project.Common.User;
+import Project.Common.UserListPayload;
 import Project.Common.TextFX;
-import Project.Common.TextFX.Color;
 
 /**
  * Terminal input stays on the main thread; one background thread receives
  * messages.
  */
-public class Client {
+public enum Client {
+    INSTANCE;
+
+    static {
+        LoggerUtil.LoggerConfig config = new LoggerUtil.LoggerConfig();
+        config.setFileSizeLimit(2048 * 1024);
+        config.setFileCount(1);
+        config.setLogLocation("server.log");
+        LoggerUtil.INSTANCE.setConfig(config);
+    }
 
     private volatile Socket server;
     private ObjectOutputStream out;
     private boolean isRunning = true;
+    private String clientName;
+    private long clientId = Constants.DEFAULT_CLIENT_ID;
 
     private enum Command {
-        CONNECT("/connect"), DISCONNECT("/disconnect"), QUIT("/quit"),
-        USERS("/users"), REVERSE("/reverse");
+        USERS("/users"), REVERSE("/reverse"), SET_NAME("/name"), CONNECT("/connect"), DISCONNECT("/disconnect"),
+        QUIT("/quit");
 
         private final String trigger;
 
@@ -51,7 +67,8 @@ public class Client {
     /** Open streams in header-safe order and start a background receiver. */
     private synchronized boolean connect(String host, int port) {
         if (isConnected()) {
-            System.out.println("Already connected; use /disconnect first");
+            // System.out.println("Already connected; use /disconnect first");
+            LoggerUtil.INSTANCE.info("Already connected; use /disconnect first");
             return false;
         }
         Socket candidate = new Socket();
@@ -65,14 +82,18 @@ public class Client {
             server = candidate;
             out = output;
             new Thread(() -> listenToServer(candidate, input)).start();
-            System.out.println("Connection opened");
+            // System.out.println("Connection opened");
+            LoggerUtil.INSTANCE.info("Connection opened");
             return true;
         } catch (IOException e) {
-            System.out.println("Connection failed: " + e.getMessage());
+            // System.out.println("Connection failed: " + e.getMessage());
+            LoggerUtil.INSTANCE.info("Connection failed: " + e.getMessage());
             try {
                 candidate.close();
             } catch (IOException closeError) {
-                System.out.println("Could not close failed connection: " + closeError.getMessage());
+                // System.out.println("Could not close failed connection: " +
+                // closeError.getMessage());
+                LoggerUtil.INSTANCE.info("Could not close failed connection: " + closeError.getMessage());
             }
             return false;
         }
@@ -90,24 +111,45 @@ public class Client {
         String arguments = parts.length == 2 ? parts[1] : "";
         switch (command) {
             case CONNECT:
+                if (clientName == null || clientName.isBlank()) {
+                    LoggerUtil.INSTANCE.info("Set a name with /name <name> before connecting");
+                    return true;
+                }
                 String[] endpoint = arguments.split(":", -1);
                 if (endpoint.length != 2 || endpoint[0].isBlank()) {
-                    System.out.println("Use /connect <host>:<port>");
+                    LoggerUtil.INSTANCE.info("Use /connect <host>:<port>");
                     return true;
                 }
                 try {
                     int port = Integer.parseInt(endpoint[1]);
                     if (port < 1 || port > 65535) {
-                        System.out.println("Port must be between 1 and 65535");
-                    } else {
-                        connect(endpoint[0], port);
+                        LoggerUtil.INSTANCE.info("Port must be between 1 and 65535");
+                    } else if (connect(endpoint[0], port)) {
+                        sendConnectionName();
                     }
                 } catch (NumberFormatException e) {
-                    System.out.println("Port must be a whole number");
+                    LoggerUtil.INSTANCE.info("Port must be a whole number");
                 }
                 return true;
+            case SET_NAME:
+                if (isConnected()) {
+                    // System.out.println("Disconnect before changing your name");
+                    LoggerUtil.INSTANCE.info("Disconnect before changing your name");
+                } else if (arguments.isBlank()) {
+                    // System.out.println("Use /name <name>");
+                    LoggerUtil.INSTANCE.info("Use /name <name>");
+                } else {
+                    clientName = arguments;
+                    // System.out.println("Name set to " + arguments);
+                    LoggerUtil.INSTANCE.info("Name set to " + arguments);
+                }
+                return true;
+
             case USERS:
-                sendToServer(Constants.COMMAND_TRIGGER + ",users");
+                Payload usersPayload = new Payload();
+                usersPayload.setPayloadType(PayloadType.USERS);
+                usersPayload.setClientId(clientId);
+                sendToServer(usersPayload);
                 return true;
             case REVERSE:
                 sendReverse(arguments);
@@ -124,14 +166,30 @@ public class Client {
         }
     }
 
+    private void sendConnectionName() throws IOException {
+        ConnectionPayload payload = new ConnectionPayload();
+        payload.setPayloadType(PayloadType.CLIENT_CONNECT);
+        payload.setClientId(clientId);
+        payload.setClientName(clientName);
+        sendToServer(payload);
+    }
+
     /** Send ordinary chat text to the server. */
     private void sendMessage(String message) throws IOException {
-        sendToServer(message);
+        Payload payload = new Payload();
+        payload.setPayloadType(PayloadType.MESSAGE);
+        payload.setClientId(clientId);
+        payload.setMessage(message);
+        sendToServer(payload);
     }
 
     /** Request server-side text reversal. */
     private void sendReverse(String message) throws IOException {
-        sendToServer(Constants.COMMAND_TRIGGER + ",reverse," + message);
+        Payload payload = new Payload();
+        payload.setPayloadType(PayloadType.REVERSE);
+        payload.setClientId(clientId);
+        payload.setMessage(message);
+        sendToServer(payload);
     }
 
     /**
@@ -139,13 +197,16 @@ public class Client {
      * available.
      */
     private void sendDisconnect() throws IOException {
-        sendToServer(Constants.COMMAND_TRIGGER + ",disconnect");
+        Payload payload = new Payload();
+        payload.setPayloadType(PayloadType.DISCONNECT);
+        payload.setClientId(clientId);
+        sendToServer(payload);
     }
 
     /** Write through the current connection while preventing interleaved sends. */
-    private synchronized void sendToServer(String payload) throws IOException {
+    private synchronized void sendToServer(Payload payload) throws IOException {
         if (!isConnected()) {
-            System.out.println("Not connected; use /connect <host>:<port>");
+            LoggerUtil.INSTANCE.info("Not connected; use /connect <host>:<port>");
             return;
         }
         out.writeObject(payload);
@@ -157,25 +218,94 @@ public class Client {
     private void listenToServer(Socket connection, ObjectInputStream input) {
         try (input) {
             while (!connection.isClosed()) {
-                Object received = input.readObject();
-                if (received instanceof String message) {
+                try {
+                    Payload payload = (Payload) input.readObject();
                     synchronized (this) {
                         if (server == connection && !connection.isClosed()) {
-                            System.out.println(TextFX.colorize(message, Color.BLUE));
+                            processPayload(payload);
                         }
                     }
-                } else {
-                    System.out.println("Ignoring an invalid server payload");
+                } catch (ClassCastException e) {
+                    LoggerUtil.INSTANCE.info("Ignoring an invalid server payload");
                 }
             }
         } catch (IOException | ClassNotFoundException e) {
             if (!connection.isClosed()) {
-                System.out.println("Connection ended: " + e.getMessage());
+                // System.out.println("Connection ended: " + e.getMessage());
+                LoggerUtil.INSTANCE.info("Connection ended: " + e.getMessage());
             }
         } finally {
             // A finished old receiver cannot clear a subsequently opened connection.
             closeServerConnection(connection);
         }
+    }
+
+    /**
+     * Called by the receive loop for a payload from the current server connection.
+     * Dispatches by type; the selected process method displays data or updates
+     * state.
+     *
+     * @param payload the server response or event to process
+     * @throws ClassCastException if the type and payload subclass disagree;
+     *                            the receive loop catches and reports it
+     */
+    private void processPayload(Payload payload) {
+        if (payload == null || payload.getPayloadType() == null) {
+            System.out.println("Ignoring an invalid server payload");
+            return;
+        }
+        switch (payload.getPayloadType()) {
+            case USERS:
+                processUsers((UserListPayload) payload);
+                break;
+            case MESSAGE:
+                processMessage(payload);
+                break;
+            case DISCONNECT:
+                processDisconnect();
+                break;
+            case REVERSE:
+                processReverse(payload);
+                break;
+            case CLIENT_ID:
+                clientId = payload.getClientId();
+                break;
+            default:
+                break;
+        }
+    }
+
+    /**
+     * Called by processPayload() for the server's USERS reply.
+     * Reads User records and marks the recipient's own entry with "you".
+     *
+     * @param userList the requested user snapshot and recipient ID
+     */
+    private void processUsers(UserListPayload userList) {
+        System.out.println("Connected users:");
+        for (User user : userList.getUsers()) {
+            String suffix = user.getClientId() == userList.getClientId() ? " (you)" : "";
+            // System.out.println(user.getDisplayName() + suffix);
+            LoggerUtil.INSTANCE.info(user.getDisplayName() + suffix);
+        }
+    }
+
+    /**
+     * Called by processPayload() for MESSAGE responses.
+     * Displays the text already prepared by the server, including reversal results.
+     *
+     * @param payload the server message containing display text
+     */
+    private void processMessage(Payload payload) {
+        System.out.println(payload.getMessage());
+    }
+
+    /**
+     * Called by processPayload() if the server sends a DISCONNECT response.
+     * Closes this connection while leaving keyboard input available for reconnect.
+     */
+    private void processDisconnect() {
+        closeServerConnection(server);
     }
 
     /** Close this socket and clear shared fields only if it is still current. */
@@ -186,13 +316,24 @@ public class Client {
         try {
             connection.close();
         } catch (IOException e) {
-            System.out.println("Could not close connection: " + e.getMessage());
+            // System.out.println("Could not close connection: " + e.getMessage());
+            LoggerUtil.INSTANCE.info("Could not close connection: " + e.getMessage());
         }
         if (server == connection) {
             server = null;
             out = null;
-            System.out.println("Disconnected");
+            // System.out.println("Disconnected");
+            LoggerUtil.INSTANCE.info("Disconnected");
         }
+    }
+
+    /**
+     * Called by processPayload() to display a REVERSE response in cyan.
+     * 
+     * @param payload the completed reverse-command result
+     */
+    private void processReverse(Payload payload) {
+        LoggerUtil.INSTANCE.info(TextFX.colorize(payload.getMessage(), TextFX.Color.CYAN));
     }
 
     /**
@@ -207,7 +348,8 @@ public class Client {
                         sendMessage(text);
                     }
                 } catch (IOException e) {
-                    System.out.println("Send failed: " + e.getMessage());
+                    // System.out.println("Send failed: " + e.getMessage());
+                    LoggerUtil.INSTANCE.info("Send failed: " + e.getMessage());
                     closeServerConnection(server);
                 }
             }
@@ -218,6 +360,6 @@ public class Client {
 
     /** Start the course's terminal client. */
     public static void main(String[] args) {
-        new Client().start();
+        Client.INSTANCE.start();
     }
 }

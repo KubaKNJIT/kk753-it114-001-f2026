@@ -8,8 +8,15 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
+import Project.Common.Constants;
+import Project.Common.LoggerUtil;
+import Project.Common.Payload;
+import Project.Common.PayloadType;
+import Project.Common.User;
+
 /** Accepts connections and selects the recipients of each message. */
-public class Server {
+public enum Server {
+    INSTANCE;
 
     private final ConcurrentHashMap<Long, ServerThread> connectedClients = new ConcurrentHashMap<>();
     private final List<ServerThread> disconnectedBuffer = new ArrayList<>();
@@ -17,7 +24,7 @@ public class Server {
     private volatile ServerSocket listener;
 
     /** Register resource cleanup for JVM shutdown. */
-    public Server() {
+    Server() {
         Runtime.getRuntime().addShutdownHook(new Thread(this::shutdown));
     }
 
@@ -28,18 +35,23 @@ public class Server {
             System.out.println("Server listening on " + port);
             while (isRunning) {
                 Socket client = serverSocket.accept();
-                new ServerThread(client, this, this::onServerThreadInitialized).start();
+                // new ServerThread(client, this, this::onServerThreadInitialized).start();
+                new ServerThread(client, this::onServerThreadInitialized).start();
             }
         } catch (IOException e) {
             if (isRunning) {
-                System.out.println("Server error: " + e.getMessage());
+                // System.out.println("Server error: " + e.getMessage());
+                LoggerUtil.INSTANCE.info("Server error: " + e.getMessage());
             }
         } finally {
             shutdown();
         }
     }
 
-    /** Stop acceptance and close current connections without holding the registry lock. */
+    /**
+     * Stop acceptance and close current connections without holding the registry
+     * lock.
+     */
     private void shutdown() {
         isRunning = false;
         try {
@@ -47,9 +59,11 @@ public class Server {
                 listener.close();
             }
         } catch (IOException e) {
-            System.out.println("Could not close listener: " + e.getMessage());
+            // System.out.println("Could not close listener: " + e.getMessage());
+            LoggerUtil.INSTANCE.info("Could not close listener: " + e.getMessage());
         }
-        // Socket close does not wait for a handler's callback or hold the registry lock.
+        // Socket close does not wait for a handler's callback or hold the registry
+        // lock.
         for (ServerThread client : connectedClients.values()) {
             client.disconnect();
         }
@@ -61,7 +75,19 @@ public class Server {
             return;
         }
         connectedClients.put(client.getClientId(), client);
-        broadcast(null, client.getDisplayName() + " connected");
+        handleClientConnected(client);
+    }
+
+    protected synchronized void handleClientConnected(ServerThread client) {
+        sendBroadcast(Constants.DEFAULT_CLIENT_ID, "Server: " + client.getDisplayName() + " connected");
+        sendClientId(client);
+    }
+
+    private void sendClientId(ServerThread requester) {
+        Payload payload = new Payload();
+        payload.setPayloadType(PayloadType.CLIENT_ID);
+        payload.setClientId(requester.getClientId());
+        requester.sendToClient(payload);
     }
 
     /** Close this connection and queue one leave event on its first removal. */
@@ -72,43 +98,82 @@ public class Server {
         }
     }
 
-    /** Remove a disconnected client and send queued leave notices. */
+    /**
+     * Handles an explicit client disconnect request from
+     * {@code ServerThread.processDisconnect()}. Uses the same cleanup as a lost
+     * connection.
+     *
+     * @param client the connection that requested disconnection
+     */
     protected synchronized void handleDisconnect(ServerThread client) {
+        onServerThreadDisconnected(client);
+    }
+
+    /**
+     * Cleans up after ServerThread reports a closed connection or
+     * handleDisconnect()
+     * handles a client request. Repeated calls do not produce duplicate leave
+     * notices.
+     *
+     * @param client the connection to remove
+     */
+    protected synchronized void onServerThreadDisconnected(ServerThread client) {
         removeClient(client);
         processDisconnectedBuffer();
     }
 
-    /** Unicast the current ready-client list to the requester. */
+    /**
+     * Handles a /users request from ServerThread.processGetUserList().
+     * Collects User records and asks that requester's handler to bundle the reply.
+     *
+     * @param requester the only connection that should receive this list
+     */
     protected synchronized void handleGetUserList(ServerThread requester) {
-        StringBuilder list = new StringBuilder("Connected users:\n");
+        List<User> users = new ArrayList<>();
         for (ServerThread client : connectedClients.values()) {
-            list.append(client.getDisplayName());
-            if (client == requester) {
-                list.append(" (you)");
-            }
-            list.append("\n");
+            users.add(client.getUser());
         }
-        if (!requester.sendToClient(list.toString().stripTrailing())) {
+        if (!requester.sendUserList(users)) {
             removeClient(requester);
             processDisconnectedBuffer();
         }
     }
 
-    /** Broadcast a received chat message, including to its sender. */
+    /**
+     * Handles a client's intent to send chat, passed here by
+     * {@code ServerThread.processMessage()} after it reads the payload.
+     * Formats ordinary text and asks each recipient's ServerThread to send it.
+     *
+     * @param sender the connection that requested the action
+     * @param text   the chat text supplied by that client
+     */
     protected synchronized void handleMessage(ServerThread sender, String text) {
-        broadcast(sender, text);
+        String message = sender.getDisplayName() + ": " + text;
+        sendBroadcast(sender.getClientId(), message);
     }
 
-    /** Reverse the requested text before broadcasting it. */
+    /**
+     * Handles a client's reverse request, passed here by
+     * {@code ServerThread.processReverse()} as ordinary text.
+     * Broadcasts the reversed result using the requesting client's identity.
+     *
+     * @pa ram sender the connection that requested the reversal
+     * @pa ram text the text to reverse
+     */
     protected synchronized void handleReverseText(ServerThread sender, String text) {
-        broadcast(sender, new StringBuilder(text).reverse().toString());
+        String message = sender.getDisplayName() + ": " + new StringBuilder(text).reverse();
+        sendBroadcast(sender.getClientId(), message);
     }
 
-    /** Label a message and send it to every ready handler. */
-    private void broadcast(ServerThread sender, String message) {
-        String label = sender == null ? "Server" : sender.getDisplayName();
-        String formatted = label + ": " + message;
-        sendOrDisconnect(recipient -> recipient.sendToClient(formatted));
+    /**
+     * Routes chat or a server notice to all connected clients.
+     * ServerThread.sendMessage() creates the payload for each recipient.
+     *
+     * @param clientId the sender's ID, or DEFAULT_CLIENT_ID for a server notice
+     * @param message  the display text to send
+     */
+    private void sendBroadcast(long clientId, String message) {
+        sendOrDisconnect(recipient -> recipient.sendMessage(clientId, message));
     }
 
     /** Try each current recipient and queue failed connections for removal. */
@@ -126,14 +191,28 @@ public class Server {
         processDisconnectedBuffer();
     }
 
-    /** Drain leave notices without recursively broadcasting further failures. */
+    /**
+     * Finishes cleanup after a send pass or a connection-close callback.
+     * Drains queued departures, including any further failures found while sending
+     * leave notices, instead of starting a recursive cleanup call.
+     */
     private void processDisconnectedBuffer() {
         while (!disconnectedBuffer.isEmpty()) {
             ServerThread departed = disconnectedBuffer.remove(0);
-            String notice = "Server: " + departed.getDisplayName() + " disconnected";
             System.out.println("Removed " + departed.getDisplayName());
-            sendPass(recipient -> recipient.sendToClient(notice));
+            sendLeaveNotice(departed);
         }
+    }
+
+    /**
+     * Called by processDisconnectedBuffer() for each removed connection.
+     * Asks the remaining ServerThreads to send the departure; sendPass() queues
+     * any further failures for the existing cleanup loop.
+     *
+     * @param departed the removed connection whose User identifies the departure
+     */
+    private void sendLeaveNotice(ServerThread departed) {
+        sendPass(recipient -> recipient.sendLeaveNotice(departed.getUser()));
     }
 
     /** Validate the optional port argument and start the server. */
@@ -144,13 +223,15 @@ public class Server {
                 port = Integer.parseInt(args[0]);
             }
             if (port < 1 || port > 65535) {
-                System.out.println("Port must be between 1 and 65535");
+                // System.out.println("Port must be between 1 and 65535");
+                LoggerUtil.INSTANCE.info("Port must be between 1 and 65535");
                 return;
             }
         } catch (NumberFormatException e) {
-            System.out.println("Port must be a whole number");
+            // System.out.println("Port must be a whole number");
+            LoggerUtil.INSTANCE.info("Port must be a whole number");
             return;
         }
-        new Server().start(port);
+        Server.INSTANCE.start(port);
     }
 }
