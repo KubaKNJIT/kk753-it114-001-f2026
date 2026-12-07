@@ -21,14 +21,6 @@ import java.util.logging.Logger;
 public enum LoggerUtil {
     INSTANCE;
 
-    static {
-        LoggerUtil.LoggerConfig config = new LoggerUtil.LoggerConfig();
-        config.setFileSizeLimit(2048 * 1024);
-        config.setFileCount(1);
-        config.setLogLocation("client.log");
-        LoggerUtil.INSTANCE.setConfig(config);
-    }
-
     // volatile ensures changes made in setupLogger() are immediately visible to all
     // threads
     private volatile Logger logger;
