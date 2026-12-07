@@ -27,7 +27,7 @@ public enum Client {
         LoggerUtil.LoggerConfig config = new LoggerUtil.LoggerConfig();
         config.setFileSizeLimit(2048 * 1024);
         config.setFileCount(1);
-        config.setLogLocation("server.log");
+        config.setLogLocation("client.log");
         LoggerUtil.INSTANCE.setConfig(config);
     }
 
@@ -250,8 +250,11 @@ public enum Client {
      *                            the receive loop catches and reports it
      */
     private void processPayload(Payload payload) {
+        if(Constants.LOG_PAYLOADS){
+            LoggerUtil.INSTANCE.info(payload);
+        }
         if (payload == null || payload.getPayloadType() == null) {
-            System.out.println("Ignoring an invalid server payload");
+            LoggerUtil.INSTANCE.info("Ignoring an invalid server payload");
             return;
         }
         switch (payload.getPayloadType()) {
@@ -269,6 +272,8 @@ public enum Client {
                 break;
             case CLIENT_ID:
                 clientId = payload.getClientId();
+                LoggerUtil.INSTANCE.info(TextFX.colorize(
+                        "Connected as " + clientName + "#" + clientId, TextFX.Color.GREEN));
                 break;
             default:
                 break;
@@ -282,7 +287,7 @@ public enum Client {
      * @param userList the requested user snapshot and recipient ID
      */
     private void processUsers(UserListPayload userList) {
-        System.out.println("Connected users:");
+        LoggerUtil.INSTANCE.info("Connected users:");
         for (User user : userList.getUsers()) {
             String suffix = user.getClientId() == userList.getClientId() ? " (you)" : "";
             // System.out.println(user.getDisplayName() + suffix);
@@ -292,12 +297,17 @@ public enum Client {
 
     /**
      * Called by processPayload() for MESSAGE responses.
-     * Displays the text already prepared by the server, including reversal results.
+     * Displays ordinary chat or a server-authored notice; reverse results have
+     * their own handler.
      *
      * @param payload the server message containing display text
      */
     private void processMessage(Payload payload) {
-        System.out.println(payload.getMessage());
+        String message = payload.getMessage();
+        if (payload.getClientId() == Constants.DEFAULT_CLIENT_ID) {
+            message = TextFX.colorize(message, TextFX.Color.CYAN);
+        }
+        LoggerUtil.INSTANCE.info(message);
     }
 
     /**
@@ -323,7 +333,7 @@ public enum Client {
             server = null;
             out = null;
             // System.out.println("Disconnected");
-            LoggerUtil.INSTANCE.info("Disconnected");
+            LoggerUtil.INSTANCE.info(TextFX.colorize("Disconnected", TextFX.Color.YELLOW));
         }
     }
 
