@@ -10,6 +10,9 @@ public class User implements java.io.Serializable {
     private final String clientName;
     // kk753 12/07/2026
     private volatile boolean ready;
+    private volatile int points;
+    private volatile boolean submitted;
+    private volatile boolean eliminated;
     private transient String choice;
 
     public User(long clientId, String clientName) {
