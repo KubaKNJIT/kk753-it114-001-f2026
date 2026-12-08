@@ -16,6 +16,7 @@ import Project.Common.User;
 import Project.Common.UserListPayload;
 import Project.Common.TextFX;
 import Project.Common.BoolPayload;
+import Project.Common.PointsPayload;
 
 /**
  * Terminal input stays on the main thread; one background thread receives
@@ -44,7 +45,8 @@ public enum Client {
         QUIT("/quit"),
         //kk753 12/07/2026 - ready check 
         READY("/ready"), 
-        RESET("/reset");
+        RESET("/reset"),
+        PICK("/pick");
 
         private final String trigger;
 
@@ -154,7 +156,10 @@ public enum Client {
                 // kk753 12/07/2026 - one log entry listing each known user and their readiness
                 StringBuilder builder = new StringBuilder("Known clients:\n");
                 knownUsers.values().forEach(user -> builder.append(
-                        user.getDisplayName() + (user.isReady() ? " [ready]" : " [not ready]") + "\n"));
+                        user.getDisplayName() + (user.isReady() ? " [ready]" : " [not ready]")
+                                + (user.isSubmitted() ? " [picked]" : " [not picked]")
+                                + (user.isEliminated() ? " [eliminated]" : "")
+                                + " points: " + user.getPoints() + "\n"));
                 LoggerUtil.INSTANCE.info(builder.toString());
                 return true;
             case READY:
@@ -162,6 +167,14 @@ public enum Client {
                 return true;
             case RESET:
                 sendReset();
+                return true;
+            case PICK:
+                String choice = arguments.trim().toLowerCase();
+                if (choice.equals("r") || choice.equals("p") || choice.equals("s")){
+                    sendPick(choice);
+                } else {
+                    LoggerUtil.INSTANCE.info("Use /pick r, p, or s");
+                } 
                 return true;
             case REVERSE:
                 sendReverse(arguments);
@@ -244,6 +257,15 @@ public enum Client {
         sendAction(PayloadType.RESET, null);
     }
 
+    //kk753 12/07/2026 - sends a pick; GameServer deicdes whether it is accepted
+    /**
+     * Send this client's pick; GameServer checks the phase, eligibility and value.
+     * @param payload
+     * @throws IOException
+     */
+    private void sendPick(String choice) throws IOException{
+        sendAction(PayloadType.PICK, choice);
+    }
     /** Write through the current connection while preventing interleaved sends. */
     private synchronized void sendToServer(Payload payload) throws IOException {
         if (!isConnected()) {
@@ -330,6 +352,21 @@ public enum Client {
             case PLAYER_READY_STATUS:
                 processPlayerReadyStatus((BoolPayload) payload);
                 break;
+            case POINTS:
+                processPoints((PointsPayload) payload);
+                break;
+            case PICK_STATUS:
+                processPickStatus((BoolPayload) payload);
+                break;
+            case PICK_CONFIRM:
+                processPickConfirmation(payload);
+                break;
+            case ROUND_SYNC:
+                processRound(payload);
+                break;
+            case ELIMINATED:
+                processEliminated((BoolPayload) payload);
+                break;
             default:
                 break;
         }
@@ -357,6 +394,77 @@ public enum Client {
             user.setReady(payload.getValue());
             LoggerUtil.INSTANCE.info(user.getDisplayName()
                     + (user.isReady() ? " ready" : " not ready"));
+        }
+    }
+
+    // kk753 12/07/2026 - updates a player's score in the local list
+    /**
+     * Apply a GameServer-owned score to the local User.
+     * 
+     * @param payload the player ID and authoritative total
+     */
+    private void processPoints(PointsPayload payload) {
+        User user = knownUsers.get(payload.getClientId());
+        if (user != null) {
+            user.setPoints(payload.getPoints());
+            LoggerUtil.INSTANCE.info(user.getDisplayName() + " points: " + user.getPoints());
+        }
+    }
+
+    // kk753 12/07/2026 - updates whether a player has picked, without knowing the
+    // pick
+    /**
+     * Apply public pick status to the local User.
+     * 
+     * @param payload the player ID and whether they picked
+     */
+    private void processPickStatus(BoolPayload payload) {
+        User user = knownUsers.get(payload.getClientId());
+        if (user != null) {
+            user.setSubmitted(payload.getValue());
+            if (user.isSubmitted()) {
+                LoggerUtil.INSTANCE.info(user.getDisplayName() + " has picked");
+            }
+        }
+    }
+
+    // kk753 12/07/2026 - shows this client its own confirmed pick
+    /**
+     * Display only this client's privately confirmed pick.
+     * 
+     * @param payload the confirmation sent to this client alone
+     */
+    private void processPickConfirmation(Payload payload) {
+        String choice = payload.getMessage();
+        String name = "r".equals(choice) ? "rock" : "p".equals(choice) ? "paper" : "scissors";
+        LoggerUtil.INSTANCE.info(TextFX.colorize("You picked " + name, TextFX.Color.GREEN));
+    }
+
+    // kk753 12/07/2026 - shows the current round number
+    /**
+     * Display the server's round number.
+     * 
+     * @param payload the current round, carried in the message
+     */
+    private void processRound(Payload payload) {
+        LoggerUtil.INSTANCE.info("Round " + payload.getMessage());
+    }
+
+    // kk753 12/07/2026 - updates whether a player is eliminated in the local list
+    /**
+     * Apply a player's elimination status to the local User.
+     * 
+     * @param payload the player ID and whether they are eliminated
+     */
+    private void processEliminated(BoolPayload payload) {
+        User user = knownUsers.get(payload.getClientId());
+        if (user != null) {
+            boolean changed = user.isEliminated() != payload.getValue();
+            user.setEliminated(payload.getValue());
+            if (changed && user.isEliminated()) {
+                LoggerUtil.INSTANCE
+                        .info(TextFX.colorize(user.getDisplayName() + " is eliminated", TextFX.Color.YELLOW));
+            }
         }
     }
 

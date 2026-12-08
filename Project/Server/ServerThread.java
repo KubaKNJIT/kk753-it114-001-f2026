@@ -16,6 +16,7 @@ import Project.Common.UserListPayload;
 import Project.Common.LoggerUtil;
 import Project.Common.BoolPayload;
 import Project.Common.Phase;
+import Project.Common.PointsPayload;
 
 /** Owns one socket, its object streams, read loop, and resource cleanup. */
 public class ServerThread extends Thread {
@@ -135,6 +136,10 @@ public class ServerThread extends Thread {
             case RESET:
                 processReset();
                 break;
+            // kk753 12/07/2026 - Rock Paper Scissors pick request
+            case PICK:
+                processPick(payload);
+                break;
             default:
                 info("Unsupported client message: " + payload.getPayloadType());
                 break;
@@ -183,6 +188,19 @@ public class ServerThread extends Thread {
     private void processReset() {
         if (isRegistered()) {
             Server.INSTANCE.handleReset(this);
+        }
+    }
+
+    // kk753 12/07/2026 - reads the pick from the payload and passes it to Server
+    /**
+     * Read this connection's PICK payload and pass its choice to
+     * Server.handlePick().
+     * 
+     * @param payload the received pick request; its message holds r, p or s
+     */
+    private void processPick(Payload payload) {
+        if (isRegistered()) {
+            Server.INSTANCE.handlePick(this, payload.getMessage());
         }
     }
 
@@ -327,6 +345,82 @@ public class ServerThread extends Thread {
         payload.setPayloadType(PayloadType.PLAYER_READY_STATUS);
         payload.setClientId(clientId);
         payload.setValue(ready);
+        return sendToClient(payload);
+    }
+
+    // kk753 12/07/2026 - sends one player's score total
+    /**
+     * Bundle GameServer-owned points for this recipient.
+     * 
+     * @param clientId the scored player
+     * @param points   the authoritative total
+     * @return true after a local write, not client acknowledgment
+     */
+    protected boolean sendPoints(long clientId, int points) {
+        PointsPayload payload = new PointsPayload();
+        payload.setPayloadType(PayloadType.POINTS);
+        payload.setClientId(clientId);
+        payload.setPoints(points);
+        return sendToClient(payload);
+    }
+
+    // kk753 12/07/2026 - says whether a player has picked, never what they picked
+    /**
+     * Bundle public pick status for this recipient, never the pick itself.
+     * 
+     * @param clientId the player
+     * @param picked   whether that player picked this round
+     * @return true after a local write, not client acknowledgment
+     */
+    protected boolean sendPickStatus(long clientId, boolean picked) {
+        BoolPayload payload = new BoolPayload();
+        payload.setPayloadType(PayloadType.PICK_STATUS);
+        payload.setClientId(clientId);
+        payload.setValue(picked);
+        return sendToClient(payload);
+    }
+
+    // kk753 12/07/2026 - privately confirms a pick to the player who made it
+    /**
+     * Bundle a private pick confirmation; GameServer sends it only to the picker.
+     * 
+     * @param choice the confirmed pick: r, p or s
+     * @return true after a local write, not client acknowledgment
+     */
+    protected boolean sendPickConfirmation(String choice) {
+        Payload payload = new Payload();
+        payload.setPayloadType(PayloadType.PICK_CONFIRM);
+        payload.setMessage(choice);
+        return sendToClient(payload);
+    }
+
+    // kk753 12/07/2026 - sends the current round number
+    /**
+     * Bundle the public round number for this recipient.
+     * 
+     * @param round the current round
+     * @return true after a local write, not client acknowledgment
+     */
+    protected boolean sendRound(int round) {
+        Payload payload = new Payload();
+        payload.setPayloadType(PayloadType.ROUND_SYNC);
+        payload.setMessage(String.valueOf(round));
+        return sendToClient(payload);
+    }
+
+    // kk753 12/07/2026 - sends whether a player is eliminated
+    /**
+     * Bundle one player's public elimination status for this recipient.
+     * 
+     * @param clientId   the player
+     * @param eliminated whether that player is out of the session
+     * @return true after a local write, not client acknowledgment
+     */
+    protected boolean sendEliminated(long clientId, boolean eliminated) {
+        BoolPayload payload = new BoolPayload();
+        payload.setPayloadType(PayloadType.ELIMINATED);
+        payload.setClientId(clientId);
+        payload.setValue(eliminated);
         return sendToClient(payload);
     }
 

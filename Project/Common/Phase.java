@@ -5,5 +5,7 @@ package Project.Common;
 public enum Phase {
     INACTIVE,
     READY,
-    IN_PROGRESS
+    //kk753 12/07/2026
+    CHOOSING,
+    EVALUATION
 }

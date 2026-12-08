@@ -185,6 +185,20 @@ public enum Server {
         }
     }
 
+    // kk753 12/07/2026 - forwards a registered client's /pick to GameServer
+    /**
+     * Forward a registered client's PICK request; GameServer validates the pick.
+     */
+    protected synchronized void handlePick(ServerThread sender, String choice) {
+        if (connectedClients.get(sender.getClientId()) == sender) {
+            try {
+                gameServer.handlePick(sender.getUser(), choice);
+            } finally {
+                processDisconnectedBuffer();
+            }
+        }
+    }
+
     /**
      * Handles a /users request from ServerThread.processGetUserList().
      * Collects User records and asks that requester's handler to bundle the reply.

@@ -1,25 +1,99 @@
 package Project.Server;
 
 import Project.Common.*;
+import Project.Exceptions.IT114CustomException;
+import Project.Exceptions.SessionNotInProgressException;
+import Project.Exceptions.NotParticipantException;
+import Project.Exceptions.AlreadySubmittedException;
+import Project.Exceptions.EliminatedException;
+import Project.Exceptions.InvalidChoiceException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Timer;
 import java.util.TimerTask;
 
-// kk753 12/07/2026 - owns the ready check, participants, phase and deadlines
+// kk753 12/07/2026 - owns the Rock Paper Scissors session: ready check, rounds, battles, scores and eliminations
 /**
- * Owns the small ready-check session. All methods run while holding Server's
+ * Owns the Rock Paper Scissors session. All methods run while holding Server's
  * monitor, including timer callbacks, so a request cannot race a deadline.
  */
 final class GameServer {
-    // kk753 12/07/2026 - session timing, participants, phase and the active
-    // deadline
+    // kk753 12/07/2026 - ready window and round length, participants, phase,
+    // deadline and round number
     private static final long READY_MS = 30_000L;
-    private static final long SESSION_MS = 8_000L;
+    private static final long ROUND_MS = 20_000L;
     private final Timer timer = new Timer(true);
     private final Map<Long, User> players = new LinkedHashMap<>();
     private Phase phase = Phase.INACTIVE;
     private TimerTask activeDeadline;
+    private int roundNumber;
+
+    // kk753 12/07/2026 - validation checks; each throws an exception whose message
+    // goes to the sender
+    /**
+     * Reject picks outside the choosing phase.
+     * 
+     * @throws SessionNotInProgressException when players are not choosing
+     */
+    private void checkChoosing() throws SessionNotInProgressException {
+        if (phase != Phase.CHOOSING) {
+            throw new SessionNotInProgressException();
+        }
+    }
+
+    /**
+     * Reject spectators so only players from the current ready check can pick.
+     * 
+     * @param sender the requesting user
+     * @throws NotParticipantException when the user is a spectator
+     */
+    private void checkIsParticipant(User sender) throws NotParticipantException {
+        if (!players.containsKey(sender.getClientId())) {
+            throw new NotParticipantException();
+        }
+    }
+
+    /**
+     * Reject eliminated players; they keep watching but cannot pick.
+     * 
+     * @param sender the requesting player
+     * @throws EliminatedException when the player is eliminated
+     */
+    private void checkNotEliminated(User sender) throws EliminatedException {
+        if (sender.isEliminated()) {
+            throw new EliminatedException();
+        }
+    }
+
+    /**
+     * Reject a second pick in the same round.
+     * 
+     * @param sender the requesting player
+     * @throws AlreadySubmittedException when the player already picked
+     */
+    private void checkNotSubmitted(User sender) throws AlreadySubmittedException {
+        if (sender.isSubmitted()) {
+            throw new AlreadySubmittedException();
+        }
+    }
+
+    /**
+     * Reject anything other than r, p or s.
+     * 
+     * @param choice the normalized pick
+     * @throws InvalidChoiceException when the pick is not r, p or s
+     */
+    private void checkChoice(String choice) throws InvalidChoiceException {
+        if (!"r".equals(choice) && !"p".equals(choice) && !"s".equals(choice)) {
+            throw new InvalidChoiceException();
+        }
+    }
 
     // kk753 12/07/2026 - adds a user to the ready check, opening it if needed
     /**
@@ -29,9 +103,9 @@ final class GameServer {
      * @param sender the requesting user
      */
     void handleReady(User sender) {
-        if (phase == Phase.IN_PROGRESS) {
-            Server.INSTANCE.sendTo(sender.getClientId(),
-                    recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID, "Wait for the next ready check"));
+        if (isSessionActive()) {
+            Server.INSTANCE.sendTo(sender.getClientId(), recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
+                    "A game is in progress; wait for the next ready check"));
             return;
         }
         if (players.containsKey(sender.getClientId())) {
@@ -53,8 +127,8 @@ final class GameServer {
 
     // kk753 12/07/2026 - lets a participant end the session and clear readiness
     /**
-     * Apply a RESET request forwarded by Server; only an active participant may
-     * restart readiness.
+     * Apply a RESET request forwarded by Server; only a participant may restart
+     * readiness.
      *
      * @param sender the requesting user
      */
@@ -65,6 +139,38 @@ final class GameServer {
             return;
         }
         resetSession("Session reset; type /ready to join again");
+    }
+
+    // kk753 12/07/2026 - validates and records a pick, confirms it privately,
+    // announces it publicly
+    /**
+     * Handle a /pick forwarded by Server. All checks run before anything is
+     * recorded;
+     * a failed check sends its reason only to the sender.
+     *
+     * @param sender the user who entered /pick
+     * @param choice the requested pick
+     */
+    void handlePick(User sender, String choice) {
+        try {
+            String normalized = choice == null ? "" : choice.trim().toLowerCase();
+            checkChoosing();
+            checkIsParticipant(sender);
+            checkNotEliminated(sender);
+            checkNotSubmitted(sender);
+            checkChoice(normalized);
+
+            sender.setChoice(normalized);
+            sender.setSubmitted(true);
+            Server.INSTANCE.sendTo(sender.getClientId(), recipient -> recipient.sendPickConfirmation(normalized));
+            Server.INSTANCE.sendGameAction(recipient -> recipient.sendPickStatus(sender.getClientId(), true));
+            if (allPicked()) {
+                onRoundEnd();
+            }
+        } catch (IT114CustomException exception) {
+            Server.INSTANCE.sendTo(sender.getClientId(), recipient -> recipient.sendMessage(
+                    Constants.DEFAULT_CLIENT_ID, exception.getMessage()));
+        }
     }
 
     // kk753 12/07/2026 - runs the current phase's deadline, ignoring canceled
@@ -84,38 +190,181 @@ final class GameServer {
             case READY:
                 onReadyExpire();
                 break;
-            case IN_PROGRESS:
-                onSessionExpire();
+            case CHOOSING:
+                onRoundEnd();
                 break;
-            case INACTIVE:
+            default:
                 break;
         }
     }
 
-    // kk753 12/07/2026 - starts the session with 2+ ready players, otherwise resets
+    // kk753 12/07/2026 - starts the game with 2+ ready players, otherwise resets
     /** Handle expiration of the ready window after onTimer validates its task. */
     private void onReadyExpire() {
         if (players.size() < 2) {
             resetSession("At least two ready players are needed");
         } else {
-            phase = Phase.IN_PROGRESS;
-            Server.INSTANCE.sendGameAction(recipient -> recipient.sendGamePhase(phase));
-            Server.INSTANCE.sendGameAction(
-                    recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID, "Example session started"));
-            schedule(SESSION_MS);
+            onSessionStart();
         }
     }
 
-    // kk753 12/07/2026 - temporary example ending; replaced by game rounds later
+    // kk753 12/07/2026 - zeroes scores and eliminations for the ready players, then
+    // opens round 1
     /**
-     * Finish the timed example session when onTimer receives its active deadline.
+     * Begin the session after readiness closes; clear prior points and open round
+     * one.
      */
-    private void onSessionExpire() {
-        resetSession("Example session finished");
+    private void onSessionStart() {
+        roundNumber = 0;
+        for (User player : players.values()) {
+            player.setPoints(0);
+            player.setEliminated(false);
+            Server.INSTANCE.sendGameAction(recipient -> recipient.sendPoints(player.getClientId(), 0));
+            Server.INSTANCE.sendGameAction(recipient -> recipient.sendEliminated(player.getClientId(), false));
+        }
+        Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
+                "Rock Paper Scissors started with " + players.size() + " players"));
+        onRoundStart();
     }
 
-    // kk753 12/07/2026 - removes a departed participant and ends the session if too
-    // few remain
+    // kk753 12/07/2026 - clears remaining players' picks, enters CHOOSING and
+    // starts the round timer
+    /** Open a simultaneous round; only remaining players' picks are cleared. */
+    private void onRoundStart() {
+        roundNumber++;
+        for (User player : players.values()) {
+            if (!player.isEliminated()) {
+                player.setSubmitted(false);
+                player.setChoice(null);
+                Server.INSTANCE.sendGameAction(recipient -> recipient.sendPickStatus(player.getClientId(), false));
+            }
+        }
+        phase = Phase.CHOOSING;
+        Server.INSTANCE.sendGameAction(recipient -> recipient.sendGamePhase(phase));
+        Server.INSTANCE.sendGameAction(recipient -> recipient.sendRound(roundNumber));
+        Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
+                "Round " + roundNumber + ": type /pick r, p or s within " + ((ROUND_MS + 999) / 1000) + " seconds"));
+        schedule(ROUND_MS);
+    }
+
+    // kk753 12/07/2026 - eliminates missed picks, runs ring battles from one
+    // snapshot, then applies results
+    /**
+     * Close the round once: eliminate players who missed their pick, evaluate every
+     * battle in the ring from the same picks, then apply points and defense losses.
+     */
+    private void onRoundEnd() {
+        if (phase != Phase.CHOOSING) {
+            return;
+        }
+        cancelDeadline();
+        phase = Phase.EVALUATION;
+        Server.INSTANCE.sendGameAction(recipient -> recipient.sendGamePhase(phase));
+
+        // Players who did not pick are eliminated before battles.
+        List<User> battlers = new ArrayList<>();
+        for (User player : players.values()) {
+            if (player.isEliminated()) {
+                continue;
+            }
+            if (!player.isSubmitted()) {
+                player.setEliminated(true);
+                Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
+                        player.getDisplayName() + " did not pick and is eliminated"));
+                Server.INSTANCE.sendGameAction(recipient -> recipient.sendEliminated(player.getClientId(), true));
+            } else {
+                battlers.add(player);
+            }
+        }
+
+        // Each battler attacks the next one in the ring (A-B, B-C, C-A). All results
+        // use this
+        // round's picks and are applied afterward, so the loop order cannot change any
+        // result.
+        Map<Long, Integer> earned = new HashMap<>();
+        Set<User> defeated = new LinkedHashSet<>();
+        if (battlers.size() >= 2) {
+            for (int i = 0; i < battlers.size(); i++) {
+                User attacker = battlers.get(i);
+                User defender = battlers.get((i + 1) % battlers.size());
+                int result = compare(attacker.getChoice(), defender.getChoice());
+                String outcome;
+                if (result > 0) {
+                    earned.merge(attacker.getClientId(), 1, Integer::sum);
+                    defeated.add(defender);
+                    outcome = attacker.getDisplayName() + " wins the attack (+1 point); "
+                            + defender.getDisplayName() + " loses on defense and is eliminated";
+                } else if (result < 0) {
+                    earned.merge(defender.getClientId(), 1, Integer::sum);
+                    outcome = defender.getDisplayName() + " wins the defense (+1 point)";
+                } else {
+                    outcome = "tie, no points";
+                }
+                String line = "Battle: " + attacker.getDisplayName() + " (" + name(attacker.getChoice()) + ") attacks "
+                        + defender.getDisplayName() + " (" + name(defender.getChoice()) + ") -> " + outcome;
+                Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID, line));
+            }
+        }
+
+        // Apply the snapshot results: points first, then defense eliminations.
+        for (Map.Entry<Long, Integer> entry : earned.entrySet()) {
+            User player = players.get(entry.getKey());
+            player.setPoints(player.getPoints() + entry.getValue());
+            Server.INSTANCE.sendGameAction(recipient -> recipient.sendPoints(player.getClientId(), player.getPoints()));
+        }
+        for (User loser : defeated) {
+            loser.setEliminated(true);
+            Server.INSTANCE.sendGameAction(recipient -> recipient.sendEliminated(loser.getClientId(), true));
+        }
+        checkSurvivors();
+    }
+
+    // kk753 12/07/2026 - one survivor wins, zero is a tie, more than one plays
+    // another round
+    /** Decide whether the session ends or another round starts. */
+    private void checkSurvivors() {
+        List<User> survivors = new ArrayList<>();
+        for (User player : players.values()) {
+            if (!player.isEliminated()) {
+                survivors.add(player);
+            }
+        }
+        if (survivors.size() == 1) {
+            onSessionEnd(survivors.get(0).getDisplayName() + " wins!");
+        } else if (survivors.isEmpty()) {
+            onSessionEnd("No survivors; the game is a tie");
+        } else {
+            onRoundStart();
+        }
+    }
+
+    // kk753 12/07/2026 - announces the result and a score-sorted final board, then
+    // resets to the ready check
+    /**
+     * Report the result and a final scoreboard sorted by points (ties by ID), then
+     * reset.
+     * 
+     * @param result the winner or tie announcement
+     */
+    private void onSessionEnd(String result) {
+        cancelDeadline();
+        List<User> board = new ArrayList<>(players.values());
+        board.sort(Comparator.comparingInt(User::getPoints).reversed()
+                .thenComparingLong(User::getClientId));
+        StringBuilder text = new StringBuilder("Game over: " + result + "\nFinal scoreboard:");
+        int place = 1;
+        for (User player : board) {
+            text.append("\n").append(place++).append(". ").append(player.getDisplayName())
+                    .append(" - ").append(player.getPoints()).append(" points")
+                    .append(player.isEliminated() ? " (eliminated)" : " (survivor)");
+        }
+        String finalBoard = text.toString();
+        Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID, finalBoard));
+        resetSession("Game reset; type /ready to start a new ready check");
+    }
+
+    // kk753 12/07/2026 - removes a departed player; ends or advances the game when
+    // needed
     /**
      * Update game state after Server removes a participant; spectator departure has
      * no game effect.
@@ -127,33 +376,51 @@ final class GameServer {
             return;
         }
         client.setReady(false);
+        client.setSubmitted(false);
+        client.setChoice(null);
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendReadyStatus(client.getClientId(), false));
         if (players.isEmpty()) {
             resetSession("Session ended because all players left");
-        } else if (phase == Phase.IN_PROGRESS && players.size() < 2) {
-            resetSession("Session ended because fewer than two players remain");
+        } else if (isSessionActive()) {
+            long remaining = players.values().stream().filter(player -> !player.isEliminated()).count();
+            if (remaining <= 1) {
+                checkSurvivors();
+            } else if (phase == Phase.CHOOSING && allPicked()) {
+                onRoundEnd();
+            }
         }
     }
 
-    // kk753 12/07/2026 - catches a newly connected client up on the phase and
-    // readiness
+    // kk753 12/07/2026 - catches a newcomer up on public state only; other players'
+    // picks stay private
     /**
-     * Replay the current public phase and readiness to a newcomer, including a
-     * spectator.
+     * Replay the phase, round, readiness, pick status, points and eliminations to a
+     * newcomer.
      *
      * @param recipientId the newly registered connection
      */
     void syncTo(long recipientId) {
         Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendGamePhase(phase));
-        for (long id : players.keySet()) {
+        if (roundNumber > 0) {
+            Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendRound(roundNumber));
+        }
+        for (User player : players.values()) {
+            long id = player.getClientId();
             Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendReadyStatus(id, true));
+            Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendPickStatus(id, player.isSubmitted()));
+            Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendPoints(id, player.getPoints()));
+            Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendEliminated(id, player.isEliminated()));
+        }
+        if (isSessionActive()) {
+            Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
+                    "A game is in progress; you are spectating until the next ready check"));
         }
     }
 
-    // kk753 12/07/2026 - cancels the deadline, clears participants and broadcasts
-    // INACTIVE
+    // kk753 12/07/2026 - clears picks, scores, eliminations and readiness, then
+    // returns to INACTIVE
     /**
-     * Invalidate old deadlines, clear participants, and broadcast the reset state.
+     * Invalidate old deadlines, clear all session state and broadcast the reset.
      *
      * @param message the reason broadcast to all connected users
      */
@@ -161,16 +428,64 @@ final class GameServer {
         cancelDeadline();
         for (User user : players.values()) {
             user.setReady(false);
+            user.setSubmitted(false);
+            user.setChoice(null);
+            user.setPoints(0);
+            user.setEliminated(false);
             Server.INSTANCE.sendGameAction(recipient -> recipient.sendReadyStatus(user.getClientId(), false));
+            Server.INSTANCE.sendGameAction(recipient -> recipient.sendPickStatus(user.getClientId(), false));
+            Server.INSTANCE.sendGameAction(recipient -> recipient.sendPoints(user.getClientId(), 0));
+            Server.INSTANCE.sendGameAction(recipient -> recipient.sendEliminated(user.getClientId(), false));
         }
         players.clear();
+        roundNumber = 0;
         phase = Phase.INACTIVE;
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendGamePhase(phase));
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID, message));
     }
 
+    // kk753 12/07/2026 - small helpers for rules and display
+    /** @return true while a game (choosing or evaluating) is running */
+    private boolean isSessionActive() {
+        return phase == Phase.CHOOSING || phase == Phase.EVALUATION;
+    }
+
+    /** @return true when every remaining (non-eliminated) player has picked */
+    private boolean allPicked() {
+        List<User> remaining = players.values().stream().filter(player -> !player.isEliminated()).toList();
+        return !remaining.isEmpty() && remaining.stream().allMatch(User::isSubmitted);
+    }
+
+    /**
+     * Compare two picks: rock beats scissors, scissors beats paper, paper beats
+     * rock.
+     * 
+     * @return 1 if the first pick wins, -1 if it loses, 0 for a tie
+     */
+    private int compare(String first, String second) {
+        if (first.equals(second)) {
+            return 0;
+        }
+        boolean firstWins = ("r".equals(first) && "s".equals(second))
+                || ("s".equals(first) && "p".equals(second))
+                || ("p".equals(first) && "r".equals(second));
+        return firstWins ? 1 : -1;
+    }
+
+    /** @return the full name of a pick for announcements */
+    private String name(String choice) {
+        switch (choice) {
+            case "r":
+                return "rock";
+            case "p":
+                return "paper";
+            default:
+                return "scissors";
+        }
+    }
+
     // kk753 12/07/2026 - stops the current timer so it can't fire later
-    /** Cancel the active deadline before a reset or phase/turn replacement. */
+    /** Cancel the active deadline before a reset or phase replacement. */
     private void cancelDeadline() {
         if (activeDeadline != null) {
             activeDeadline.cancel();
