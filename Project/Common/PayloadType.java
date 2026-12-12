@@ -24,5 +24,7 @@ public enum PayloadType {
     PICK_CONFIRM,
     PICK_STATUS,
     ROUND_SYNC,
-    ELIMINATED
+    ELIMINATED,
+    //kk753 12/12/2026 - remaining round time for the UI countdown
+    TIMER_SYNC
 }
