@@ -15,6 +15,19 @@ import Project.Common.PayloadType;
 import Project.Common.User;
 import Project.Common.UserListPayload;
 import Project.Common.TextFX;
+import Project.Common.Phase;
+// kk753 12/12/2026 - UI event interfaces and helpers for notifying registered views
+import Project.Client.Interfaces.IClientEvents;
+import Project.Client.Interfaces.IConnectionEvents;
+import Project.Client.Interfaces.IMessageEvents;
+import Project.Client.Interfaces.IPlayerEvents;
+import Project.Client.Interfaces.IGameFlowEvents;
+import Project.Client.Interfaces.IGameTimerEvents;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import Project.Common.BoolPayload;
 import Project.Common.PointsPayload;
 
@@ -37,14 +50,20 @@ public enum Client {
     private ObjectOutputStream out;
     private boolean isRunning = true;
     private String clientName;
+    // kk753 12/12/2026 - last round number received, used to clear picks when a new
+    // round starts
+    private int roundNumber;
     private long clientId = Constants.DEFAULT_CLIENT_ID;
     private final java.util.concurrent.ConcurrentHashMap<Long, User> knownUsers = new java.util.concurrent.ConcurrentHashMap<>();
+    // kk753 12/12/2026 - views registered by the Swing UI; CopyOnWriteArrayList is
+    // safe to loop while views are added or removed
+    private final CopyOnWriteArrayList<IClientEvents> listeners = new CopyOnWriteArrayList<>();
 
     private enum Command {
         USERS("/users"), REVERSE("/reverse"), SET_NAME("/name"), CONNECT("/connect"), DISCONNECT("/disconnect"),
         QUIT("/quit"),
-        //kk753 12/07/2026 - ready check 
-        READY("/ready"), 
+        // kk753 12/07/2026 - ready check
+        READY("/ready"),
         RESET("/reset"),
         PICK("/pick");
 
@@ -71,11 +90,143 @@ public enum Client {
         return server != null && !server.isClosed() && out != null;
     }
 
+    // kk753 12/12/2026 - lets the Swing UI connect with a name, host and port using
+    // the same socket code as the terminal
+    /**
+     * Use the terminal socket path for a Swing connection after validating its
+     * endpoint.
+     * 
+     * @param name chosen player name
+     * @param host server hostname
+     * @param port server port
+     * @return true when the local connection request was sent
+     * @throws IOException if the connection cannot be opened or the name cannot be
+     *                     sent
+     */
+    public synchronized boolean connectToServer(String name, String host, int port) throws IOException {
+        if (isConnected() || name == null || name.isBlank()
+                || host == null || host.isBlank() || port < Constants.MIN_PORT || port > Constants.MAX_PORT) {
+            return false;
+        }
+        clientName = name.trim();
+        if (!connect(host.trim(), port)) {
+            return false;
+        }
+        try {
+            sendConnectionName();
+            return true;
+        } catch (IOException e) {
+            closeServerConnection(server);
+            throw e;
+        }
+    }
+
+    // kk753 12/12/2026 - closes this client's socket when the window closes
+    /** Close only this client's current socket; Server observes its departure. */
+    public synchronized void disconnectClient() {
+        closeServerConnection(server);
+    }
+
+    // kk753 12/12/2026 - Observer pattern: views register to receive events
+    /**
+     * Register a view before connecting so it receives the server's events as they
+     * arrive.
+     * 
+     * @param listener subscriber whose callbacks should return quickly
+     */
+    public void registerCallback(IClientEvents listener) {
+        listeners.addIfAbsent(Objects.requireNonNull(listener));
+    }
+
+    /**
+     * Remove this subscriber without closing the connection.
+     * 
+     * @param listener subscriber to remove
+     * @return whether the subscriber was registered
+     */
+    public boolean unregisterCallback(IClientEvents listener) {
+        return listeners.remove(listener);
+    }
+
+    /**
+     * Capture the socket this window observed so a deferred close cannot affect a
+     * newer socket.
+     * 
+     * @param listener window being closed
+     * @param views    event subscribers owned by that window
+     * @return cleanup for that socket, or a no-op if already detached
+     */
+    synchronized Runnable unregisterForClose(IClientEvents listener, IClientEvents... views) {
+        for (IClientEvents view : views) {
+            unregisterCallback(view);
+        }
+        if (!unregisterCallback(listener)) {
+            return () -> {
+            };
+        }
+        Socket connection = server;
+        return () -> closeServerConnection(connection);
+    }
+
+    // kk753 12/12/2026 - copies the roster for the views, sorted by points (highest
+    // first), ties by ID
+    /**
+     * Copy the public roster before Swing queues its update on the EDT.
+     * 
+     * @return detached users sorted by points, then client ID
+     */
+    private List<User> playerRows() {
+        return knownUsers.values().stream()
+                .sorted(Comparator.comparingInt(User::getPoints).reversed()
+                        .thenComparingLong(User::getClientId))
+                .map(user -> {
+                    User copy = new User(user.getClientId(), user.getClientName());
+                    copy.setReady(user.isReady());
+                    copy.setSubmitted(user.isSubmitted());
+                    copy.setEliminated(user.isEliminated());
+                    copy.setPoints(user.getPoints());
+                    return copy;
+                })
+                .toList();
+    }
+
+    // kk753 12/12/2026 - delivers an event to every registered view that implements
+    // its interface
+    /**
+     * Deliver an event to objects implementing its interface.
+     * 
+     * @param eventType interface for this event
+     * @param callback  method to call on each matching object
+     */
+    private <T extends IClientEvents> void passToUICallback(Class<T> eventType, Consumer<T> callback) {
+        for (IClientEvents listener : listeners) {
+            if (eventType.isInstance(listener)) {
+                callback.accept(eventType.cast(listener));
+            }
+        }
+    }
+
+    // kk753 12/12/2026 - sends the views a fresh roster copy
+    /** Give the views detached User copies for this roster update. */
+    private void emitPlayers() {
+        if (!listeners.isEmpty()) {
+            List<User> players = playerRows();
+            passToUICallback(IPlayerEvents.class, listener -> listener.onPlayersChanged(clientId, players));
+        }
+    }
+
+    // kk753 12/12/2026 - sends a command reply to the terminal and the Swing chat
+    /** Send a local slash command reply to the terminal and Swing chat. */
+    private void showCommandReply(String message) {
+        LoggerUtil.INSTANCE.info(message);
+        passToUICallback(IMessageEvents.class, listener -> listener.onMessage(message, true));
+    }
+
+    // kk753 12/12/2026 - now throws the connection error so the UI can show it
     /** Open streams in header-safe order and start a background receiver. */
-    private synchronized boolean connect(String host, int port) {
+    private synchronized boolean connect(String host, int port) throws IOException {
         if (isConnected()) {
-            // System.out.println("Already connected; use /disconnect first");
-            LoggerUtil.INSTANCE.info("Already connected; use /disconnect first");
+            showCommandReply("Already connected; use /disconnect first");
             return false;
         }
         Socket candidate = new Socket();
@@ -89,20 +240,15 @@ public enum Client {
             server = candidate;
             out = output;
             new Thread(() -> listenToServer(candidate, input)).start();
-            // System.out.println("Connection opened");
             LoggerUtil.INSTANCE.info("Connection opened");
             return true;
         } catch (IOException e) {
-            // System.out.println("Connection failed: " + e.getMessage());
-            LoggerUtil.INSTANCE.info("Connection failed: " + e.getMessage());
             try {
                 candidate.close();
             } catch (IOException closeError) {
-                // System.out.println("Could not close failed connection: " +
-                // closeError.getMessage());
                 LoggerUtil.INSTANCE.info("Could not close failed connection: " + closeError.getMessage());
             }
-            return false;
+            throw e;
         }
     }
 
@@ -117,50 +263,50 @@ public enum Client {
         }
         String arguments = parts.length == 2 ? parts[1] : "";
         switch (command) {
+            // kk753 12/12/2026 - replies now also go to the Swing chat; connection errors
+            // are caught here
             case CONNECT:
                 if (clientName == null || clientName.isBlank()) {
-                    LoggerUtil.INSTANCE.info("Set a name with /name <name> before connecting");
+                    showCommandReply("Set a name with /name <name> before connecting");
                     return true;
                 }
                 String[] endpoint = arguments.split(":", -1);
                 if (endpoint.length != 2 || endpoint[0].isBlank()) {
-                    LoggerUtil.INSTANCE.info("Use /connect <host>:<port>");
+                    showCommandReply("Use /connect <host>:<port>");
                     return true;
                 }
                 try {
                     int port = Integer.parseInt(endpoint[1]);
-                    if (port < 1 || port > 65535) {
-                        LoggerUtil.INSTANCE.info("Port must be between 1 and 65535");
+                    if (port < Constants.MIN_PORT || port > Constants.MAX_PORT) {
+                        showCommandReply("Port must be between " + Constants.MIN_PORT + " and " + Constants.MAX_PORT);
                     } else if (connect(endpoint[0], port)) {
                         sendConnectionName();
                     }
                 } catch (NumberFormatException e) {
-                    LoggerUtil.INSTANCE.info("Port must be a whole number");
+                    showCommandReply("Port must be a whole number");
+                } catch (IOException e) {
+                    showCommandReply("Connection failed: " + e.getMessage());
+                    closeServerConnection(server);
                 }
                 return true;
             case SET_NAME:
                 if (isConnected()) {
-                    // System.out.println("Disconnect before changing your name");
-                    LoggerUtil.INSTANCE.info("Disconnect before changing your name");
+                    showCommandReply("Disconnect before changing your name");
                 } else if (arguments.isBlank()) {
-                    // System.out.println("Use /name <name>");
-                    LoggerUtil.INSTANCE.info("Use /name <name>");
+                    showCommandReply("Use /name <name>");
                 } else {
                     clientName = arguments;
-                    // System.out.println("Name set to " + arguments);
-                    LoggerUtil.INSTANCE.info("Name set to " + arguments);
+                    showCommandReply("Name set to " + arguments);
                 }
                 return true;
-
             case USERS:
-                // kk753 12/07/2026 - one log entry listing each known user and their readiness
                 StringBuilder builder = new StringBuilder("Known clients:\n");
-                knownUsers.values().forEach(user -> builder.append(
+                playerRows().forEach(user -> builder.append(
                         user.getDisplayName() + (user.isReady() ? " [ready]" : " [not ready]")
                                 + (user.isSubmitted() ? " [picked]" : " [not picked]")
                                 + (user.isEliminated() ? " [eliminated]" : "")
                                 + " points: " + user.getPoints() + "\n"));
-                LoggerUtil.INSTANCE.info(builder.toString());
+                showCommandReply(builder.toString());
                 return true;
             case READY:
                 sendReady();
@@ -170,11 +316,11 @@ public enum Client {
                 return true;
             case PICK:
                 String choice = arguments.trim().toLowerCase();
-                if (choice.equals("r") || choice.equals("p") || choice.equals("s")){
+                if (choice.equals("r") || choice.equals("p") || choice.equals("s")) {
                     sendPick(choice);
                 } else {
-                    LoggerUtil.INSTANCE.info("Use /pick r, p, or s");
-                } 
+                    showCommandReply("Use /pick r, p, or s");
+                }
                 return true;
             case REVERSE:
                 sendReverse(arguments);
@@ -243,7 +389,7 @@ public enum Client {
      * 
      * @throws IOException if the request cannot be written to the server
      */
-    private void sendReady() throws IOException {
+    public void sendReady() throws IOException {
         sendAction(PayloadType.READY, null);
     }
 
@@ -257,19 +403,38 @@ public enum Client {
         sendAction(PayloadType.RESET, null);
     }
 
-    //kk753 12/07/2026 - sends a pick; GameServer deicdes whether it is accepted
+    // kk753 12/07/2026 - sends a pick; GameServer deicdes whether it is accepted
     /**
      * Send this client's pick; GameServer checks the phase, eligibility and value.
+     * 
      * @param payload
      * @throws IOException
      */
-    private void sendPick(String choice) throws IOException{
+    public void sendPick(String choice) throws IOException {
         sendAction(PayloadType.PICK, choice);
     }
+
+    // kk753 12/12/2026 - Swing chat box input goes through the same command parser
+    // as the terminal
+    /**
+     * Process a Swing chat entry through the same parser as terminal input.
+     * 
+     * @param text chat or slash command
+     * @throws IOException when a local write fails
+     */
+    public void sendChat(String text) throws IOException {
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        if (!processClientCommand(text)) {
+            sendMessage(text);
+        }
+    }
+
     /** Write through the current connection while preventing interleaved sends. */
     private synchronized void sendToServer(Payload payload) throws IOException {
         if (!isConnected()) {
-            LoggerUtil.INSTANCE.info("Not connected; use /connect <host>:<port>");
+            showCommandReply("Not connected; use /connect <host>:<port>");
             return;
         }
         out.writeObject(payload);
@@ -313,7 +478,9 @@ public enum Client {
      *                            the receive loop catches and reports it
      */
     private void processPayload(Payload payload) {
-        if(Constants.LOG_PAYLOADS){
+        // kk753 12/12/2026 - skip logging the repetitive countdown updates
+        if (Constants.LOG_PAYLOADS && payload != null
+                && payload.getPayloadType() != PayloadType.TIMER_SYNC) {
             LoggerUtil.INSTANCE.info(payload);
         }
         if (payload == null || payload.getPayloadType() == null) {
@@ -334,7 +501,7 @@ public enum Client {
                 processReverse(payload);
                 break;
             case SERVER_SYNC:
-                processServerSync((UserListPayload) payload );
+                processServerSync((UserListPayload) payload);
                 break;
             case CLIENT_ID:
                 processClientId((ConnectionPayload) payload);
@@ -367,19 +534,50 @@ public enum Client {
             case ELIMINATED:
                 processEliminated((BoolPayload) payload);
                 break;
+            // kk753 12/12/2026 - countdown for the UI
+            case TIMER_SYNC:
+                processTimerSync(payload);
+                break;
             default:
                 break;
         }
     }
 
     // kk753 12/07/2026 - shows the phase the server announced
+    // kk753 12/12/2026 - INACTIVE clears the finished game; the views are told
+    // about every phase
     /**
-     * Display the authoritative phase received by processPayload().
-     * 
+     * Apply the authoritative phase before notifying views. INACTIVE clears the
+     * session.
+     *
      * @param payload the public phase update
      */
     private void processGamePhase(Payload payload) {
-        LoggerUtil.INSTANCE.info("Game phase: " + payload.getMessage());
+        Phase phase = Phase.valueOf(payload.getMessage());
+        if (phase == Phase.INACTIVE) {
+            clearSession();
+        }
+        LoggerUtil.INSTANCE.info("Game phase: " + phase);
+        passToUICallback(IGameFlowEvents.class, listener -> listener.onPhaseChanged(phase));
+        if (phase == Phase.INACTIVE) {
+            emitPlayers();
+        }
+    }
+
+    // kk753 12/12/2026 - clears game data but keeps connected users for chat and
+    // the roster
+    /**
+     * Clear game data while keeping connected users and their identities available
+     * for chat.
+     */
+    private void clearSession() {
+        roundNumber = 0;
+        for (User user : knownUsers.values()) {
+            user.setReady(false);
+            user.setSubmitted(false);
+            user.setPoints(0);
+            user.setEliminated(false);
+        }
     }
 
     // kk753 12/07/2026 - updates a user's readiness in the local list
@@ -394,6 +592,7 @@ public enum Client {
             user.setReady(payload.getValue());
             LoggerUtil.INSTANCE.info(user.getDisplayName()
                     + (user.isReady() ? " ready" : " not ready"));
+            emitPlayers();
         }
     }
 
@@ -408,6 +607,7 @@ public enum Client {
         if (user != null) {
             user.setPoints(payload.getPoints());
             LoggerUtil.INSTANCE.info(user.getDisplayName() + " points: " + user.getPoints());
+            emitPlayers();
         }
     }
 
@@ -423,8 +623,11 @@ public enum Client {
         if (user != null) {
             user.setSubmitted(payload.getValue());
             if (user.isSubmitted()) {
-                LoggerUtil.INSTANCE.info(user.getDisplayName() + " has picked");
+                String message = user.getDisplayName() + " has picked";
+                LoggerUtil.INSTANCE.info(message);
+                passToUICallback(IMessageEvents.class, listener -> listener.onMessage(message, false));
             }
+            emitPlayers();
         }
     }
 
@@ -438,6 +641,7 @@ public enum Client {
         String choice = payload.getMessage();
         String name = "r".equals(choice) ? "rock" : "p".equals(choice) ? "paper" : "scissors";
         LoggerUtil.INSTANCE.info(TextFX.colorize("You picked " + name, TextFX.Color.GREEN));
+        passToUICallback(IMessageEvents.class, listener -> listener.onMessage("You picked " + name, false));
     }
 
     // kk753 12/07/2026 - shows the current round number
@@ -446,8 +650,30 @@ public enum Client {
      * 
      * @param payload the current round, carried in the message
      */
+    // kk753 12/12/2026 - a new round clears everyone's "picked" flag and tells the
+    // views
     private void processRound(Payload payload) {
-        LoggerUtil.INSTANCE.info("Round " + payload.getMessage());
+        int round = Integer.parseInt(payload.getMessage());
+        boolean nextRound = roundNumber > 0 && round > roundNumber;
+        roundNumber = round;
+        if (nextRound) {
+            knownUsers.values().forEach(user -> user.setSubmitted(false));
+            emitPlayers();
+        }
+        LoggerUtil.INSTANCE.info("Round " + round);
+        passToUICallback(IGameFlowEvents.class, listener -> listener.onRoundChanged(round));
+    }
+
+    // kk753 12/12/2026 - passes the server's remaining round time to the countdown
+    // view
+    /**
+     * Store approximate remaining time for display; only the server ends a round.
+     * 
+     * @param payload remaining milliseconds, carried in the message
+     */
+    private void processTimerSync(Payload payload) {
+        int milliseconds = Math.max(0, Integer.parseInt(payload.getMessage()));
+        passToUICallback(IGameTimerEvents.class, listener -> listener.onTimerChanged(milliseconds));
     }
 
     // kk753 12/07/2026 - updates whether a player is eliminated in the local list
@@ -465,6 +691,7 @@ public enum Client {
                 LoggerUtil.INSTANCE
                         .info(TextFX.colorize(user.getDisplayName() + " is eliminated", TextFX.Color.YELLOW));
             }
+            emitPlayers();
         }
     }
 
@@ -473,6 +700,7 @@ public enum Client {
         for (User user : userList.getUsers()) {
             knownUsers.put(user.getClientId(), user);
         }
+        emitPlayers();
     }
 
     /** Save the ID the server gave this client. */
@@ -481,23 +709,38 @@ public enum Client {
         knownUsers.put(clientId, new User(clientId, confirmation.getClientName()));
         LoggerUtil.INSTANCE.info(TextFX.colorize(
                 "Connected as " + confirmation.getClientName() + "#" + clientId, TextFX.Color.GREEN));
+        // kk753 12/12/2026 - tells the window the accepted name so it can switch to the
+        // game screen
+        passToUICallback(IConnectionEvents.class,
+                listener -> listener.onConnectionChanged(true, confirmation.getClientName()));
+        emitPlayers();
     }
 
     /** Add a newcomer to the local list. */
     private void processServerJoin(ConnectionPayload connection) {
         User user = new User(connection.getClientId(), connection.getClientName());
         knownUsers.putIfAbsent(user.getClientId(), user);
-        LoggerUtil.INSTANCE.info(TextFX.colorize(user.getDisplayName() + " joined", TextFX.Color.GREEN));
+        // kk753 12/12/2026 - join notice also goes to the Swing chat, and the roster
+        // refreshes
+        String message = user.getDisplayName() + " joined";
+        LoggerUtil.INSTANCE.info(TextFX.colorize(message, TextFX.Color.GREEN));
+        passToUICallback(IMessageEvents.class, listener -> listener.onMessage(message, true));
+        emitPlayers();
     }
 
     /** Remove someone who left from the local list. */
     private void processServerLeave(Payload payload) {
         User user = knownUsers.remove(payload.getClientId());
         if (user != null) {
-            LoggerUtil.INSTANCE.info(TextFX.colorize(user.getDisplayName() + " left", TextFX.Color.YELLOW));
+            // kk753 12/12/2026 - leave notice also goes to the Swing chat, and the roster
+            // refreshes
+            String message = user.getDisplayName() + " left";
+            LoggerUtil.INSTANCE.info(TextFX.colorize(message, TextFX.Color.YELLOW));
+            passToUICallback(IMessageEvents.class, listener -> listener.onMessage(message, true));
+            emitPlayers();
         }
     }
-    
+
     /**
      * Called by processPayload() for the server's USERS reply.
      * Reads User records and marks the recipient's own entry with "you".
@@ -520,12 +763,16 @@ public enum Client {
      *
      * @param payload the server message containing display text
      */
+    // kk753 12/12/2026 - player chat goes to the Chat panel; server notices
+    // (battles, rounds, results) go to Game Events
     private void processMessage(Payload payload) {
         String message = payload.getMessage();
-        if (payload.getClientId() == Constants.DEFAULT_CLIENT_ID) {
-            message = TextFX.colorize(message, TextFX.Color.CYAN);
+        if (message == null) {
+            return;
         }
-        LoggerUtil.INSTANCE.info(message);
+        boolean chat = payload.getClientId() != Constants.DEFAULT_CLIENT_ID;
+        LoggerUtil.INSTANCE.info(chat ? message : TextFX.colorize(message, TextFX.Color.CYAN));
+        passToUICallback(IMessageEvents.class, listener -> listener.onMessage(message, chat));
     }
 
     /**
@@ -552,6 +799,9 @@ public enum Client {
             out = null;
             clientId = Constants.DEFAULT_CLIENT_ID;
             knownUsers.clear();
+            // kk753 12/12/2026 - forget the old round and tell the window it disconnected
+            roundNumber = 0;
+            passToUICallback(IConnectionEvents.class, listener -> listener.onConnectionChanged(false, ""));
             // System.out.println("Disconnected");
             LoggerUtil.INSTANCE.info(TextFX.colorize("Disconnected", TextFX.Color.YELLOW));
         }
@@ -564,6 +814,11 @@ public enum Client {
      */
     private void processReverse(Payload payload) {
         LoggerUtil.INSTANCE.info(TextFX.colorize(payload.getMessage(), TextFX.Color.CYAN));
+        // kk753 12/12/2026 - /reverse replies also show in the Swing chat
+        String message = payload.getMessage();
+        if (message != null) {
+            passToUICallback(IMessageEvents.class, listener -> listener.onMessage(message, true));
+        }
     }
 
     /**
