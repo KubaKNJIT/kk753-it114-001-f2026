@@ -19,12 +19,17 @@ public final class UserListItem extends JPanel implements ListCellRenderer<User>
     private static final Color READY_COLOR = new Color(27, 128, 77);
     private static final Color PICKED_COLOR = new Color(38, 110, 205);
     private static final Color ELIMINATED_COLOR = new Color(190, 40, 40);
+    // kk753 12/13/2026 - away indicator color, and the gray used for an away user's
+    // text
+    private static final Color AWAY_COLOR = new Color(132, 72, 161);
+    private static final Color AWAY_TEXT = Color.GRAY;
 
     private final JLabel name = new JLabel();
     private final JLabel totals = new JLabel();
     private final JPanel ready = createIndicator(READY_COLOR);
     private final JPanel picked = createIndicator(PICKED_COLOR);
     private final JPanel eliminated = createIndicator(ELIMINATED_COLOR);
+    private final JPanel away = createIndicator(AWAY_COLOR);
 
     /** Lay out the name and indicators above the points and status. */
     public UserListItem() {
@@ -36,6 +41,7 @@ public final class UserListItem extends JPanel implements ListCellRenderer<User>
         indicators.add(ready);
         indicators.add(picked);
         indicators.add(eliminated);
+        indicators.add(away);
 
         JPanel heading = new JPanel(new BorderLayout());
         heading.setOpaque(false);
@@ -51,17 +57,24 @@ public final class UserListItem extends JPanel implements ListCellRenderer<User>
             int index, boolean selected, boolean hasFocus) {
         setBackground(selected ? list.getSelectionBackground() : list.getBackground());
         Color foreground = selected ? list.getSelectionForeground() : list.getForeground();
+        // kk753 12/13/2026 - an away user's row is grayed out and labeled "away"
+        if (user.isAway() && !selected) {
+            foreground = AWAY_TEXT;
+        }
         name.setForeground(foreground);
         totals.setForeground(foreground);
         name.setText(user.getDisplayName());
-        totals.setText(user.getPoints() + " pts · " + (user.isEliminated() ? "eliminated" : "active"));
+        totals.setText(user.getPoints() + " pts · " + (user.isEliminated() ? "eliminated" : "active")
+                + (user.isAway() ? " · away" : ""));
 
         ready.setOpaque(user.isReady());
         picked.setOpaque(user.isSubmitted());
         eliminated.setOpaque(user.isEliminated());
+        away.setOpaque(user.isAway());
         getAccessibleContext().setAccessibleName(name.getText() + ", " + totals.getText());
         getAccessibleContext().setAccessibleDescription("Ready: " + user.isReady()
-                + ", picked: " + user.isSubmitted() + ", eliminated: " + user.isEliminated());
+                + ", picked: " + user.isSubmitted() + ", eliminated: " + user.isEliminated()
+                + ", away: " + user.isAway());
         return this;
     }
 

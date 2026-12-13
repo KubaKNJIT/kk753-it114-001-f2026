@@ -36,6 +36,8 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
     private boolean ready;
     private boolean picked;
     private boolean eliminated;
+    // kk753 12/13/2026 - true while this client is marked away
+    private boolean away;
     private Phase phase = Phase.INACTIVE;
 
     // kk753 12/12/2026 - builds both cards; each R/P/S button sends its letter to
@@ -107,6 +109,7 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
             ready = false;
             picked = false;
             eliminated = false;
+            away = false;
             showRound(0);
         }
         phaseLayout.show(phaseCards, phase == Phase.INACTIVE || phase == Phase.READY ? READY_CARD : PLAY_CARD);
@@ -125,6 +128,7 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
         ready = false;
         picked = false;
         eliminated = false;
+        away = false;
         int readyCount = 0;
         for (User player : players) {
             if (player.isReady()) {
@@ -134,6 +138,7 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
                 ready = player.isReady();
                 picked = player.isSubmitted();
                 eliminated = player.isEliminated();
+                away = player.isAway();
             }
         }
         readyLabel.setText(readyCount + " / " + players.size() + " ready");
@@ -144,13 +149,15 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
     // validates every request
     /** Enable local controls from the latest event values. */
     private void updateControls() {
-        readyButton.setEnabled(!ready && (phase == Phase.INACTIVE || phase == Phase.READY));
+        readyButton.setEnabled(!away && !ready && (phase == Phase.INACTIVE || phase == Phase.READY));
         boolean canPick = canPick();
         rockButton.setEnabled(canPick);
         paperButton.setEnabled(canPick);
         scissorsButton.setEnabled(canPick);
         if (phase == Phase.CHOOSING || phase == Phase.EVALUATION) {
-            if (!ready) {
+            if(away){
+                statusLabel.setText("You are away; click Return to play again");
+            } else if (!ready) {
                 statusLabel.setText("Spectating until the next ready check");
             } else if (eliminated) {
                 statusLabel.setText("You are eliminated; watching the rest of the game");
@@ -169,6 +176,6 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
      *         eliminated, not yet picked
      */
     private boolean canPick() {
-        return phase == Phase.CHOOSING && ready && !eliminated && !picked;
+        return !away && phase == Phase.CHOOSING && ready && !eliminated && !picked;
     }
 }

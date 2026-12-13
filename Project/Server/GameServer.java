@@ -7,6 +7,7 @@ import Project.Exceptions.NotParticipantException;
 import Project.Exceptions.AlreadySubmittedException;
 import Project.Exceptions.EliminatedException;
 import Project.Exceptions.InvalidChoiceException;
+import Project.Exceptions.AwayException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -98,6 +99,20 @@ final class GameServer {
         }
     }
 
+    // kk753 12/13/2026 - away players keep their place but cannot pick until they
+    // return
+    /**
+     * Reject picks from a player who is marked away.
+     * 
+     * @param sender the requesting player
+     * @throws AwayException when the player is away
+     */
+    private void checkNotAway(User sender) throws AwayException {
+        if (sender.isAway()) {
+            throw new AwayException();
+        }
+    }
+
     // kk753 12/07/2026 - adds a user to the ready check, opening it if needed
     /**
      * Apply a READY request forwarded by Server. A newcomer during play waits for
@@ -106,6 +121,13 @@ final class GameServer {
      * @param sender the requesting user
      */
     void handleReady(User sender) {
+        // kk753 12/13/2026 - an away user must return before readying up
+        if (sender.isAway()) {
+            Server.INSTANCE.sendTo(sender.getClientId(), recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
+                    "Return from Away before marking ready"));
+            return;
+        }
+        //...the rest of handleReady stays the same
         if (isSessionActive()) {
             Server.INSTANCE.sendTo(sender.getClientId(), recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
                     "A game is in progress; wait for the next ready check"));
@@ -128,6 +150,36 @@ final class GameServer {
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendReadyStatus(sender.getClientId(), true));
     }
 
+    // kk753 12/13/2026 - saves the away flag, tells everyone, and applies the Rock
+    // Paper Scissors away rules
+    /**
+     * Broadcast accepted presence and update eligibility for this connected user.
+     * During a ready check, going away withdraws readiness. During a round, an away
+     * player
+     * stays in the session but is skipped: no missed-pick penalty and no battles
+     * that round.
+     *
+     * @param sender the user belonging to the requesting connection
+     * @param away   true to step away, false to return
+     */
+    void handleAway(User sender, boolean away) {
+        if (sender.isAway() == away) {
+            return;
+        }
+        long id = sender.getClientId();
+        sender.setAway(away);
+        Server.INSTANCE.sendGameAction(recipient -> recipient.sendAwayStatus(id, away));
+        Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
+                sender.getDisplayName() + (away ? " is away" : " is back")));
+        if (phase == Phase.READY && away && players.remove(id) != null) {
+            sender.setReady(false);
+            Server.INSTANCE.sendGameAction(recipient -> recipient.sendReadyStatus(id, false));
+        }
+        if (phase == Phase.CHOOSING && away && players.containsKey(id) && allPicked()) {
+            onRoundEnd();
+        }
+    }
+
     // kk753 12/07/2026 - lets a participant end the session and clear readiness
     /**
      * Apply a RESET request forwarded by Server; only a participant may restart
@@ -136,7 +188,8 @@ final class GameServer {
      * @param sender the requesting user
      */
     void handleReset(User sender) {
-        if (!players.containsKey(sender.getClientId())) {
+        // kk753 12/13/2026 - an away player cannot reset either
+        if (sender.isAway() || !players.containsKey(sender.getClientId())) {
             Server.INSTANCE.sendTo(sender.getClientId(), recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
                     "Only an active participant can reset"));
             return;
@@ -160,6 +213,7 @@ final class GameServer {
             checkChoosing();
             checkIsParticipant(sender);
             checkNotEliminated(sender);
+            checkNotAway(sender);
             checkNotSubmitted(sender);
             checkChoice(normalized);
 
@@ -268,7 +322,9 @@ final class GameServer {
         // Players who did not pick are eliminated before battles.
         List<User> battlers = new ArrayList<>();
         for (User player : players.values()) {
-            if (player.isEliminated()) {
+            // kk753 12/13/2026 - away players are skipped: no missed-pick penalty and no
+            // battles this round
+            if (player.isEliminated() || player.isAway()) {
                 continue;
             }
             if (!player.isSubmitted()) {
@@ -462,7 +518,9 @@ final class GameServer {
 
     /** @return true when every remaining (non-eliminated) player has picked */
     private boolean allPicked() {
-        List<User> remaining = players.values().stream().filter(player -> !player.isEliminated()).toList();
+        // kk753 12/13/2026 - away players are left out of the "everyone picked" check
+        List<User> remaining = players.values().stream()
+                .filter(player -> !player.isEliminated() && !player.isAway()).toList();
         return !remaining.isEmpty() && remaining.stream().allMatch(User::isSubmitted);
     }
 

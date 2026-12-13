@@ -10,6 +10,8 @@ public class User implements java.io.Serializable {
     private final String clientName;
     // kk753 12/07/2026
     private volatile boolean ready;
+    //kk753 12/13/2026
+    private volatile boolean away;
     private volatile int points;
     private volatile boolean submitted;
     private volatile boolean eliminated;
@@ -46,6 +48,21 @@ public class User implements java.io.Serializable {
      */
     public void setReady(boolean ready) {
         this.ready = ready;
+    }
+
+    // kk753 12/13/2026 - away status accessors
+    /** Return whether this connected user has stepped away from play. */
+    public boolean isAway() {
+        return away;
+    }
+
+    /**
+     * Store the accepted presence value for this connected user.
+     * 
+     * @param away true while the user is away
+     */
+    public void setAway(boolean away) {
+        this.away = away;
     }
 
     // kk753 12/07/2026 - score, pick and elimination accessors

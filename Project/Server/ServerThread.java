@@ -133,6 +133,10 @@ public class ServerThread extends Thread {
             case READY:
                 processReady();
                 break;
+            // kk753 12/13/2026 - away request
+            case AWAY:
+                processAway((BoolPayload) payload);
+                break;
             case RESET:
                 processReset();
                 break;
@@ -177,6 +181,18 @@ public class ServerThread extends Thread {
     private void processReady() {
         if (isRegistered()) {
             Server.INSTANCE.handleReady(this);
+        }
+    }
+
+    // kk753 12/13/2026 - passes this connection's away request to Server
+    /**
+     * Send the Away intent for this registered connection to Server.
+     * 
+     * @param payload whether this connection's user wants to be away
+     */
+    private void processAway(BoolPayload payload) {
+        if (isRegistered()) {
+            Server.INSTANCE.handleAway(this, payload.getValue());
         }
     }
 
@@ -345,6 +361,22 @@ public class ServerThread extends Thread {
         payload.setPayloadType(PayloadType.PLAYER_READY_STATUS);
         payload.setClientId(clientId);
         payload.setValue(ready);
+        return sendToClient(payload);
+    }
+
+    // kk753 12/13/2026 - tells this client whether a user is away
+    /**
+     * Bundle the accepted public Away status for this recipient.
+     * 
+     * @param clientId the affected user
+     * @param away     true while the affected user is away
+     * @return true if this connection wrote the update
+     */
+    protected boolean sendAwayStatus(long clientId, boolean away) {
+        BoolPayload payload = new BoolPayload();
+        payload.setPayloadType(PayloadType.PLAYER_AWAY_STATUS);
+        payload.setClientId(clientId);
+        payload.setValue(away);
         return sendToClient(payload);
     }
 

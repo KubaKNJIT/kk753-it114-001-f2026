@@ -18,6 +18,9 @@ public enum PayloadType {
     READY,
     RESET,
     PLAYER_READY_STATUS,
+    //kk753 12/13/2026
+    AWAY,
+    PLAYER_AWAY_STATUS,
     GAME_PHASE_SYNC,
     POINTS,
     PICK,

@@ -171,6 +171,23 @@ public enum Server {
         }
     }
 
+    // kk753 12/13/2026 - forwards a registered client's away request to GameServer
+    /**
+     * Forward this registered connection's Away intent under the server lock.
+     * 
+     * @param sender the requesting connection
+     * @param away   the requested participation status
+     */
+    protected synchronized void handleAway(ServerThread sender, boolean away) {
+        if (connectedClients.get(sender.getClientId()) == sender) {
+            try {
+                gameServer.handleAway(sender.getUser(), away);
+            } finally {
+                processDisconnectedBuffer();
+            }
+        }
+    }
+
     // kk753 12/07/2026 - forwards a registered client's /reset to GameServer
     /**
      * Forward a registered client's RESET request; GameServer decides eligibility.

@@ -65,7 +65,9 @@ public enum Client {
         // kk753 12/07/2026 - ready check
         READY("/ready"),
         RESET("/reset"),
-        PICK("/pick");
+        PICK("/pick"),
+        // kk753 12/13/2026 - terminal versions of the Mark Away / Return button
+        AWAY("/away"), BACK("/back");
 
         private final String trigger;
 
@@ -182,6 +184,8 @@ public enum Client {
                 .map(user -> {
                     User copy = new User(user.getClientId(), user.getClientName());
                     copy.setReady(user.isReady());
+                    // kk753 12/13/2026 - views also need the away flag
+                    copy.setAway(user.isAway());
                     copy.setSubmitted(user.isSubmitted());
                     copy.setEliminated(user.isEliminated());
                     copy.setPoints(user.getPoints());
@@ -305,6 +309,8 @@ public enum Client {
                         user.getDisplayName() + (user.isReady() ? " [ready]" : " [not ready]")
                                 + (user.isSubmitted() ? " [picked]" : " [not picked]")
                                 + (user.isEliminated() ? " [eliminated]" : "")
+                                + (user.isEliminated() ? " [eliminated]" : "")
+                                + (user.isAway() ? " [away]" : "")
                                 + " points: " + user.getPoints() + "\n"));
                 showCommandReply(builder.toString());
                 return true;
@@ -321,6 +327,13 @@ public enum Client {
                 } else {
                     showCommandReply("Use /pick r, p, or s");
                 }
+                return true;
+            // kk753 12/13/2026 - /away and /back send the same request as the roster button
+            case AWAY:
+                sendAway(true);
+                return true;
+            case BACK:
+                sendAway(false);
                 return true;
             case REVERSE:
                 sendReverse(arguments);
@@ -391,6 +404,22 @@ public enum Client {
      */
     public void sendReady() throws IOException {
         sendAction(PayloadType.READY, null);
+    }
+
+    // kk753 12/13/2026 - asks the server to mark this user away or back; the server
+    // confirms it
+    /**
+     * Send the value requested from the roster button. The server confirms the
+     * change.
+     * 
+     * @param away true to go away, false to return
+     * @throws IOException if the request cannot be written
+     */
+    public void sendAway(boolean away) throws IOException {
+        BoolPayload payload = new BoolPayload();
+        payload.setPayloadType(PayloadType.AWAY);
+        payload.setValue(away);
+        sendToServer(payload);
     }
 
     // kk753 12/07/2026 - asks to reset the session; GameServer checks eligibility
@@ -519,6 +548,10 @@ public enum Client {
             case PLAYER_READY_STATUS:
                 processPlayerReadyStatus((BoolPayload) payload);
                 break;
+            // kk753 12/13/2026 - accepted away status for a user
+            case PLAYER_AWAY_STATUS:
+                processPlayerAwayStatus((BoolPayload) payload);
+                break;
             case POINTS:
                 processPoints((PointsPayload) payload);
                 break;
@@ -592,6 +625,20 @@ public enum Client {
             user.setReady(payload.getValue());
             LoggerUtil.INSTANCE.info(user.getDisplayName()
                     + (user.isReady() ? " ready" : " not ready"));
+            emitPlayers();
+        }
+    }
+
+    // kk753 12/13/2026 - applies a user's away status and refreshes the views
+    /**
+     * Apply the server's accepted Away status and refresh the views.
+     * 
+     * @param payload the affected user ID and accepted status
+     */
+    private void processPlayerAwayStatus(BoolPayload payload) {
+        User user = knownUsers.get(payload.getClientId());
+        if (user != null) {
+            user.setAway(payload.getValue());
             emitPlayers();
         }
     }
