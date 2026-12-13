@@ -64,8 +64,10 @@ public final class UserListItem extends JPanel implements ListCellRenderer<User>
         name.setForeground(foreground);
         totals.setForeground(foreground);
         name.setText(user.getDisplayName());
-        totals.setText(user.getPoints() + " pts · " + (user.isEliminated() ? "eliminated" : "active")
-                + (user.isAway() ? " · away" : ""));
+        // kk753 12/13/2026 - spectators are labeled instead of showing
+        // active/eliminated
+        String status = user.isSpectator() ? "spectating" : (user.isEliminated() ? "eliminated" : "active");
+        totals.setText(user.getPoints() + " pts · " + status + (user.isAway() ? " · away" : ""));
 
         ready.setOpaque(user.isReady());
         picked.setOpaque(user.isSubmitted());

@@ -65,6 +65,24 @@ public class User implements java.io.Serializable {
         this.away = away;
     }
 
+    // kk753 12/13/2026 - display-only flag the client sets on roster copies;
+    // transient, so it is never sent
+    private transient boolean spectator;
+
+    /** Return whether this user is watching the current game without playing. */
+    public boolean isSpectator() {
+        return spectator;
+    }
+
+    /**
+     * Mark a roster copy as a spectator for display.
+     * 
+     * @param spectator true while watching an active game without playing
+     */
+    public void setSpectator(boolean spectator) {
+        this.spectator = spectator;
+    }
+
     // kk753 12/07/2026 - score, pick and elimination accessors
     /**
      * Report the public total calculated by GameServer.

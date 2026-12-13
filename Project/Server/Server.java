@@ -97,6 +97,8 @@ public enum Server {
         // kk753 12/07/2026 - send the newcomer the current game phase and readiness
         try {
             gameServer.syncTo(client.getClientId());
+            // kk753 12/13/2026 - announce a mid-game arrival as a spectator
+            gameServer.onSpectatorJoined(client.getUser());
         } finally {
             processDisconnectedBuffer();
         }
@@ -242,8 +244,31 @@ public enum Server {
      * @param text   the chat text supplied by that client
      */
     protected synchronized void handleMessage(ServerThread sender, String text) {
+        // kk753 12/13/2026 - spectator chat only reaches other spectators; players
+        // never see it
+        if (gameServer.isSpectator(sender.getUser())) {
+            sendToSpectators(sender.getClientId(), "[Spectator] " + sender.getDisplayName() + ": " + text);
+            return;
+        }
         String message = sender.getDisplayName() + ": " + text;
         sendBroadcast(sender.getClientId(), message);
+    }
+
+    // kk753 12/13/2026 - multicast: sends a message only to the users GameServer
+    // says are spectators
+    /**
+     * Send a chat message to every current spectator and none of the players.
+     * 
+     * @param clientId the sender's ID
+     * @param message  the text to deliver
+     */
+    private void sendToSpectators(long clientId, String message) {
+        for (ServerThread recipient : List.copyOf(connectedClients.values())) {
+            if (gameServer.isSpectator(recipient.getUser()) && !recipient.sendMessage(clientId, message)) {
+                removeClient(recipient);
+            }
+        }
+        processDisconnectedBuffer();
     }
 
     /**

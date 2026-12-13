@@ -127,7 +127,7 @@ final class GameServer {
                     "Return from Away before marking ready"));
             return;
         }
-        //...the rest of handleReady stays the same
+        //the rest of handleReady stays the same
         if (isSessionActive()) {
             Server.INSTANCE.sendTo(sender.getClientId(), recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
                     "A game is in progress; wait for the next ready check"));
@@ -514,6 +514,32 @@ final class GameServer {
     /** @return true while a game (choosing or evaluating) is running */
     private boolean isSessionActive() {
         return phase == Phase.CHOOSING || phase == Phase.EVALUATION;
+    }
+
+    // kk753 12/13/2026 - a spectator is connected during an active game but is not
+    // one of its players
+    /**
+     * Report whether this user is watching the current game without playing.
+     * 
+     * @param user a connected user
+     * @return true during CHOOSING/EVALUATION for anyone outside the ready group
+     */
+    boolean isSpectator(User user) {
+        return isSessionActive() && !players.containsKey(user.getClientId());
+    }
+
+    // kk753 12/13/2026 - announces a newcomer who arrives mid-game in Game Events
+    /**
+     * Announce a spectator arrival to every client when someone joins an active
+     * game.
+     * 
+     * @param newcomer the user who just connected
+     */
+    void onSpectatorJoined(User newcomer) {
+        if (isSpectator(newcomer)) {
+            Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
+                    newcomer.getDisplayName() + " joined as a spectator"));
+        }
     }
 
     /** @return true when every remaining (non-eliminated) player has picked */

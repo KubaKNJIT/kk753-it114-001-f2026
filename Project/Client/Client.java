@@ -53,6 +53,9 @@ public enum Client {
     // kk753 12/12/2026 - last round number received, used to clear picks when a new
     // round starts
     private int roundNumber;
+    // kk753 12/13/2026 - latest phase from the server, used to mark spectators in
+    // the roster
+    private Phase currentPhase = Phase.INACTIVE;
     private long clientId = Constants.DEFAULT_CLIENT_ID;
     private final java.util.concurrent.ConcurrentHashMap<Long, User> knownUsers = new java.util.concurrent.ConcurrentHashMap<>();
     // kk753 12/12/2026 - views registered by the Swing UI; CopyOnWriteArrayList is
@@ -186,6 +189,10 @@ public enum Client {
                     copy.setReady(user.isReady());
                     // kk753 12/13/2026 - views also need the away flag
                     copy.setAway(user.isAway());
+                    // kk753 12/13/2026 - during a running game, anyone not in the ready group is
+                    // spectating
+                    copy.setSpectator((currentPhase == Phase.CHOOSING || currentPhase == Phase.EVALUATION)
+                            && !user.isReady());
                     copy.setSubmitted(user.isSubmitted());
                     copy.setEliminated(user.isEliminated());
                     copy.setPoints(user.getPoints());
@@ -311,6 +318,7 @@ public enum Client {
                                 + (user.isEliminated() ? " [eliminated]" : "")
                                 + (user.isEliminated() ? " [eliminated]" : "")
                                 + (user.isAway() ? " [away]" : "")
+                                + (user.isSpectator() ? " [spectator]" : "")
                                 + " points: " + user.getPoints() + "\n"));
                 showCommandReply(builder.toString());
                 return true;
@@ -587,14 +595,15 @@ public enum Client {
      */
     private void processGamePhase(Payload payload) {
         Phase phase = Phase.valueOf(payload.getMessage());
+        currentPhase = phase;
         if (phase == Phase.INACTIVE) {
             clearSession();
         }
         LoggerUtil.INSTANCE.info("Game phase: " + phase);
         passToUICallback(IGameFlowEvents.class, listener -> listener.onPhaseChanged(phase));
-        if (phase == Phase.INACTIVE) {
-            emitPlayers();
-        }
+        // kk753 12/13/2026 - refresh the roster on every phase so spectator markers
+        // appear and clear
+        emitPlayers();
     }
 
     // kk753 12/12/2026 - clears game data but keeps connected users for chat and
@@ -848,6 +857,7 @@ public enum Client {
             knownUsers.clear();
             // kk753 12/12/2026 - forget the old round and tell the window it disconnected
             roundNumber = 0;
+            currentPhase = Phase.INACTIVE;
             passToUICallback(IConnectionEvents.class, listener -> listener.onConnectionChanged(false, ""));
             // System.out.println("Disconnected");
             LoggerUtil.INSTANCE.info(TextFX.colorize("Disconnected", TextFX.Color.YELLOW));
