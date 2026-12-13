@@ -408,6 +408,22 @@ public class ServerThread extends Thread {
         return sendToClient(payload);
     }
 
+    // kk753 12/12/2026 - sends the time left on the current deadline for the UI
+    // countdown
+    /**
+     * Bundle an approximate countdown for one recipient's display.
+     * GameServer alone decides when its TimerTask expires.
+     * 
+     * @param milliseconds remaining time, carried in the message
+     * @return true after a local write
+     */
+    protected boolean sendTimerSync(int milliseconds) {
+        Payload payload = new Payload();
+        payload.setPayloadType(PayloadType.TIMER_SYNC);
+        payload.setMessage(String.valueOf(milliseconds));
+        return sendToClient(payload);
+    }
+
     // kk753 12/07/2026 - sends whether a player is eliminated
     /**
      * Bundle one player's public elimination status for this recipient.

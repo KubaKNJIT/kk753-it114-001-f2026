@@ -33,6 +33,9 @@ final class GameServer {
     private Phase phase = Phase.INACTIVE;
     private TimerTask activeDeadline;
     private int roundNumber;
+    // kk753 12/12/2026 - when the current deadline ends (0 = no deadline), for the
+    // UI countdown
+    private long deadlineAtMillis;
 
     // kk753 12/07/2026 - validation checks; each throws an exception whose message
     // goes to the sender
@@ -185,7 +188,8 @@ final class GameServer {
         if (fired != activeDeadline) {
             return;
         }
-        activeDeadline = null;
+        // kk753 12/12/2026 - also clears the stored deadline
+        cancelDeadline();
         switch (phase) {
             case READY:
                 onReadyExpire();
@@ -404,6 +408,12 @@ final class GameServer {
         if (roundNumber > 0) {
             Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendRound(roundNumber));
         }
+        // kk753 12/12/2026 - a late joiner also gets the time left on the current
+        // deadline
+        int remaining = remainingMillis();
+        if (remaining > 0) {
+            Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendTimerSync(remaining));
+        }
         for (User player : players.values()) {
             long id = player.getClientId();
             Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendReadyStatus(id, true));
@@ -487,10 +497,28 @@ final class GameServer {
     // kk753 12/07/2026 - stops the current timer so it can't fire later
     /** Cancel the active deadline before a reset or phase replacement. */
     private void cancelDeadline() {
+        // kk753 12/12/2026 - no deadline means no countdown
+        deadlineAtMillis = 0;
         if (activeDeadline != null) {
             activeDeadline.cancel();
             activeDeadline = null;
         }
+    }
+
+    // kk753 12/12/2026 - time left on the current deadline, for late joiners'
+    // countdown
+    /**
+     * Return a bounded approximate countdown for a newcomer; expiry stays
+     * server-owned.
+     * 
+     * @return remaining milliseconds, or zero without a deadline
+     */
+    private int remainingMillis() {
+        if (deadlineAtMillis == 0) {
+            return 0;
+        }
+        return (int) Math.min(Integer.MAX_VALUE,
+                Math.max(0, deadlineAtMillis - System.currentTimeMillis()));
     }
 
     // kk753 12/07/2026 - schedules the next deadline under the Server lock
@@ -503,6 +531,9 @@ final class GameServer {
      */
     private void schedule(long delayMs) {
         cancelDeadline();
+        // kk753 12/12/2026 - remember the deadline and send every client the countdown
+        deadlineAtMillis = System.currentTimeMillis() + delayMs;
+        Server.INSTANCE.sendGameAction(recipient -> recipient.sendTimerSync((int) Math.min(Integer.MAX_VALUE, delayMs)));
         activeDeadline = new TimerTask() {
             @Override
             public void run() {
