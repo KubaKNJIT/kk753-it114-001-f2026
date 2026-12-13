@@ -190,6 +190,25 @@ public enum Server {
         }
     }
 
+
+    // kk753 12/13/2026 - forwards a settings change request to GameServer
+    /**
+     * Forward this registered connection's settings request under the server lock.
+     * 
+     * @param sender   the requesting connection
+     * @param rps5     requested RPS-5 value
+     * @param cooldown requested cooldown value
+     */
+    protected synchronized void handleSettings(ServerThread sender, boolean rps5, boolean cooldown) {
+        if (connectedClients.get(sender.getClientId()) == sender) {
+            try {
+                gameServer.handleSettings(sender.getUser(), rps5, cooldown);
+            } finally {
+                processDisconnectedBuffer();
+            }
+        }
+    }
+
     // kk753 12/07/2026 - forwards a registered client's /reset to GameServer
     /**
      * Forward a registered client's RESET request; GameServer decides eligibility.

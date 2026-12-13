@@ -8,6 +8,9 @@ import Project.Exceptions.AlreadySubmittedException;
 import Project.Exceptions.EliminatedException;
 import Project.Exceptions.InvalidChoiceException;
 import Project.Exceptions.AwayException;
+import Project.Exceptions.ChoiceUnavailableException;
+import Project.Exceptions.ChoiceUnavailableException;
+
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -37,6 +40,12 @@ final class GameServer {
     // kk753 12/12/2026 - when the current deadline ends (0 = no deadline), for the
     // UI countdown
     private long deadlineAtMillis;
+    // kk753 12/13/2026 - session creator (first /ready) and the settings only they
+    // can change
+    private static final int RPS5_FROM_ROUND = 3;
+    private long creatorId = Constants.DEFAULT_CLIENT_ID;
+    private boolean rps5Enabled;
+    private boolean cooldownEnabled;
 
     // kk753 12/07/2026 - validation checks; each throws an exception whose message
     // goes to the sender
@@ -93,9 +102,22 @@ final class GameServer {
      * @param choice the normalized pick
      * @throws InvalidChoiceException when the pick is not r, p or s
      */
-    private void checkChoice(String choice) throws InvalidChoiceException {
-        if (!"r".equals(choice) && !"p".equals(choice) && !"s".equals(choice)) {
+        // kk753 12/13/2026 - also applies the session settings: Lizard/Spock only with RPS-5 from round 3,
+    // and the cooldown blocks repeating last round's pick
+    private void checkChoice(User sender, String choice) throws InvalidChoiceException, ChoiceUnavailableException {
+        boolean classic = "r".equals(choice) || "p".equals(choice) || "s".equals(choice);
+        boolean extra = "l".equals(choice) || "k".equals(choice);
+        if (!classic && !extra) {
             throw new InvalidChoiceException();
+        }
+        if (extra && !rps5Enabled) {
+            throw new ChoiceUnavailableException("RPS-5 is off this session; pick r, p or s");
+        }
+        if (extra && roundNumber < RPS5_FROM_ROUND) {
+            throw new ChoiceUnavailableException("Lizard and Spock unlock in round " + RPS5_FROM_ROUND);
+        }
+        if (cooldownEnabled && choice.equals(sender.getLastChoice())) {
+            throw new ChoiceUnavailableException("Cooldown is on: you picked " + name(choice) + " last round");
         }
     }
 
@@ -141,6 +163,14 @@ final class GameServer {
         sender.setReady(true);
         players.put(sender.getClientId(), sender);
         if (phase == Phase.INACTIVE) {
+            // kk753 12/13/2026 - the first /ready opens the check and makes this user the
+            // session creator
+            creatorId = sender.getClientId();
+            rps5Enabled = false;
+            cooldownEnabled = false;
+            Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
+                    sender.getDisplayName() + " started the ready check and is the session creator"));
+            broadcastSettings();
             phase = Phase.READY;
             Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
                     "Ready check started; type /ready within " + ((READY_MS + 999) / 1000) + " seconds"));
@@ -174,6 +204,7 @@ final class GameServer {
         if (phase == Phase.READY && away && players.remove(id) != null) {
             sender.setReady(false);
             Server.INSTANCE.sendGameAction(recipient -> recipient.sendReadyStatus(id, false));
+            reassignCreatorIfNeeded();
         }
         if (phase == Phase.CHOOSING && away && players.containsKey(id) && allPicked()) {
             onRoundEnd();
@@ -197,6 +228,62 @@ final class GameServer {
         resetSession("Session reset; type /ready to join again");
     }
 
+
+    // kk753 12/13/2026 - only the session creator may change settings, and only
+    // during the ready check
+    /**
+     * Apply a settings request forwarded by Server after checking the sender is the
+     * creator.
+     * 
+     * @param sender   the requesting user
+     * @param rps5     requested RPS-5 value
+     * @param cooldown requested cooldown value
+     */
+    void handleSettings(User sender, boolean rps5, boolean cooldown) {
+        if (phase != Phase.READY) {
+            Server.INSTANCE.sendTo(sender.getClientId(), recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
+                    "Settings can only change during the ready check"));
+            return;
+        }
+        if (sender.getClientId() != creatorId) {
+            Server.INSTANCE.sendTo(sender.getClientId(), recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
+                    "Only the session creator can change settings"));
+            return;
+        }
+        rps5Enabled = rps5;
+        cooldownEnabled = cooldown;
+        broadcastSettings();
+        Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
+                "Settings: RPS-5 " + (rps5 ? "on (Lizard and Spock from round " + RPS5_FROM_ROUND + ")" : "off")
+                        + ", cooldown " + (cooldown ? "on" : "off")));
+    }
+
+    // kk753 12/13/2026 - sends every client the current creator and settings
+    /** Broadcast the session creator and settings to all connected clients. */
+    private void broadcastSettings() {
+        long creator = creatorId;
+        boolean rps5 = rps5Enabled;
+        boolean cooldown = cooldownEnabled;
+        Server.INSTANCE.sendGameAction(recipient -> recipient.sendSettings(creator, rps5, cooldown));
+    }
+
+    // kk753 12/13/2026 - if the creator leaves or goes away during the ready check,
+    // the next ready player takes over
+    /**
+     * Hand the creator role to the next ready player when the creator is no longer
+     * in the group.
+     */
+    private void reassignCreatorIfNeeded() {
+        if (players.containsKey(creatorId) || players.isEmpty()) {
+            return;
+        }
+        User next = players.values().iterator().next();
+        creatorId = next.getClientId();
+        Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
+                next.getDisplayName() + " is now the session creator"));
+        broadcastSettings();
+    }
+
     // kk753 12/07/2026 - validates and records a pick, confirms it privately,
     // announces it publicly
     /**
@@ -215,7 +302,7 @@ final class GameServer {
             checkNotEliminated(sender);
             checkNotAway(sender);
             checkNotSubmitted(sender);
-            checkChoice(normalized);
+            checkChoice(sender, normalized);
 
             sender.setChoice(normalized);
             sender.setSubmitted(true);
@@ -277,6 +364,7 @@ final class GameServer {
         for (User player : players.values()) {
             player.setPoints(0);
             player.setEliminated(false);
+            player.setLastChoice(null);
             Server.INSTANCE.sendGameAction(recipient -> recipient.sendPoints(player.getClientId(), 0));
             Server.INSTANCE.sendGameAction(recipient -> recipient.sendEliminated(player.getClientId(), false));
         }
@@ -292,6 +380,8 @@ final class GameServer {
         roundNumber++;
         for (User player : players.values()) {
             if (!player.isEliminated()) {
+                // kk753 12/13/2026 - remember last round's confirmed pick for the cooldown
+                player.setLastChoice(player.getChoice());
                 player.setSubmitted(false);
                 player.setChoice(null);
                 Server.INSTANCE.sendGameAction(recipient -> recipient.sendPickStatus(player.getClientId(), false));
@@ -300,8 +390,17 @@ final class GameServer {
         phase = Phase.CHOOSING;
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendGamePhase(phase));
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendRound(roundNumber));
+        // kk753 12/13/2026 - from round 3 with RPS-5 on, Lizard and Spock are allowed
+        // too
+        boolean extras = rps5Enabled && roundNumber >= RPS5_FROM_ROUND;
+        if (rps5Enabled && roundNumber == RPS5_FROM_ROUND) {
+            Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
+                    "RPS-5 unlocked: Lizard (l) and Spock (k) are now available"));
+        }
+        String options = extras ? "r, p, s, l or k" : "r, p or s";
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
-                "Round " + roundNumber + ": type /pick r, p or s within " + ((ROUND_MS + 999) / 1000) + " seconds"));
+                "Round " + roundNumber + ": type /pick " + options + " within " + ((ROUND_MS + 999) / 1000)
+                        + " seconds"));
         schedule(ROUND_MS);
     }
 
@@ -439,6 +538,7 @@ final class GameServer {
         client.setSubmitted(false);
         client.setChoice(null);
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendReadyStatus(client.getClientId(), false));
+        reassignCreatorIfNeeded();
         if (players.isEmpty()) {
             resetSession("Session ended because all players left");
         } else if (isSessionActive()) {
@@ -461,6 +561,12 @@ final class GameServer {
      */
     void syncTo(long recipientId) {
         Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendGamePhase(phase));
+        // kk753 12/13/2026 - a late joiner also gets the session creator and enabled
+        // settings
+        long creator = creatorId;
+        boolean rps5 = rps5Enabled;
+        boolean cooldown = cooldownEnabled;
+        Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendSettings(creator, rps5, cooldown));
         if (roundNumber > 0) {
             Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendRound(roundNumber));
         }
@@ -496,6 +602,7 @@ final class GameServer {
             user.setReady(false);
             user.setSubmitted(false);
             user.setChoice(null);
+            user.setLastChoice(null);
             user.setPoints(0);
             user.setEliminated(false);
             Server.INSTANCE.sendGameAction(recipient -> recipient.sendReadyStatus(user.getClientId(), false));
@@ -505,8 +612,14 @@ final class GameServer {
         }
         players.clear();
         roundNumber = 0;
+        // kk753 12/13/2026 - the next ready check picks a new creator with default
+        // settings
+        creatorId = Constants.DEFAULT_CLIENT_ID;
+        rps5Enabled = false;
+        cooldownEnabled = false;
         phase = Phase.INACTIVE;
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendGamePhase(phase));
+        broadcastSettings();
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID, message));
     }
 
@@ -556,14 +669,35 @@ final class GameServer {
      * 
      * @return 1 if the first pick wins, -1 if it loses, 0 for a tie
      */
+    // kk753 12/13/2026 - RPS-5 rules: each pick beats two others and loses to two
     private int compare(String first, String second) {
         if (first.equals(second)) {
             return 0;
         }
-        boolean firstWins = ("r".equals(first) && "s".equals(second))
-                || ("s".equals(first) && "p".equals(second))
-                || ("p".equals(first) && "r".equals(second));
-        return firstWins ? 1 : -1;
+        return beats(first, second) ? 1 : -1;
+    }
+
+    /**
+     * Rock crushes scissors and lizard; paper covers rock and disproves Spock;
+     * scissors cut paper
+     * and decapitate lizard; lizard eats paper and poisons Spock; Spock smashes
+     * scissors and vaporizes rock.
+     * 
+     * @return true when the first pick beats the second
+     */
+    private boolean beats(String first, String second) {
+        switch (first) {
+            case "r":
+                return "s".equals(second) || "l".equals(second);
+            case "p":
+                return "r".equals(second) || "k".equals(second);
+            case "s":
+                return "p".equals(second) || "l".equals(second);
+            case "l":
+                return "p".equals(second) || "k".equals(second);
+            default:
+                return "s".equals(second) || "r".equals(second);
+        }
     }
 
     /** @return the full name of a pick for announcements */
@@ -573,8 +707,12 @@ final class GameServer {
                 return "rock";
             case "p":
                 return "paper";
-            default:
+            case "s":
                 return "scissors";
+            case "l":
+                return "lizard";
+            default:
+                return "Spock";
         }
     }
 

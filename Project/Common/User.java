@@ -83,6 +83,21 @@ public class User implements java.io.Serializable {
         this.spectator = spectator;
     }
 
+
+    // kk753 12/13/2026 - server-only: last round's confirmed pick, used by the
+    // cooldown; transient, never sent
+    private transient String lastChoice;
+
+    /** @return the pick this player confirmed last round, or null */
+    public String getLastChoice() {
+        return lastChoice;
+    }
+
+    /** @param lastChoice the pick confirmed last round, or null to clear it */
+    public void setLastChoice(String lastChoice) {
+        this.lastChoice = lastChoice;
+    }
+
     // kk753 12/07/2026 - score, pick and elimination accessors
     /**
      * Report the public total calculated by GameServer.

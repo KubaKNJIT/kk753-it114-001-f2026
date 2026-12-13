@@ -21,6 +21,10 @@ public enum PayloadType {
     //kk753 12/13/2026
     AWAY,
     PLAYER_AWAY_STATUS,
+    // kk753 12/13/2026 - settings change request (client to server) and current
+    // settings (server to clients)
+    SETTINGS,
+    SETTINGS_SYNC,
     GAME_PHASE_SYNC,
     POINTS,
     PICK,

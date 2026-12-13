@@ -17,6 +17,7 @@ import Project.Common.LoggerUtil;
 import Project.Common.BoolPayload;
 import Project.Common.Phase;
 import Project.Common.PointsPayload;
+import Project.Common.SettingsPayload;
 
 /** Owns one socket, its object streams, read loop, and resource cleanup. */
 public class ServerThread extends Thread {
@@ -133,6 +134,10 @@ public class ServerThread extends Thread {
             case READY:
                 processReady();
                 break;
+            // kk753 12/13/2026 - settings change request from the session creator
+            case SETTINGS:
+                processSettings((SettingsPayload) payload);
+                break;
             // kk753 12/13/2026 - away request
             case AWAY:
                 processAway((BoolPayload) payload);
@@ -193,6 +198,20 @@ public class ServerThread extends Thread {
     private void processAway(BoolPayload payload) {
         if (isRegistered()) {
             Server.INSTANCE.handleAway(this, payload.getValue());
+        }
+    }
+
+
+    // kk753 12/13/2026 - passes a settings change request to Server
+    /**
+     * Pass this connection's settings request to Server; GameServer checks it is
+     * the creator.
+     * 
+     * @param payload the requested RPS-5 and cooldown values
+     */
+    private void processSettings(SettingsPayload payload) {
+        if (isRegistered()) {
+            Server.INSTANCE.handleSettings(this, payload.isRps5(), payload.isCooldown());
         }
     }
 
@@ -377,6 +396,25 @@ public class ServerThread extends Thread {
         payload.setPayloadType(PayloadType.PLAYER_AWAY_STATUS);
         payload.setClientId(clientId);
         payload.setValue(away);
+        return sendToClient(payload);
+    }
+
+
+    // kk753 12/13/2026 - tells this client the session creator and current settings
+    /**
+     * Bundle the session creator and settings for this recipient.
+     * 
+     * @param creatorId the session creator, or DEFAULT_CLIENT_ID when there is none
+     * @param rps5      whether RPS-5 is on
+     * @param cooldown  whether the cooldown is on
+     * @return true after a local write
+     */
+    protected boolean sendSettings(long creatorId, boolean rps5, boolean cooldown) {
+        SettingsPayload payload = new SettingsPayload();
+        payload.setPayloadType(PayloadType.SETTINGS_SYNC);
+        payload.setClientId(creatorId);
+        payload.setRps5(rps5);
+        payload.setCooldown(cooldown);
         return sendToClient(payload);
     }
 

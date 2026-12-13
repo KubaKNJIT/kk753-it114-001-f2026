@@ -22,6 +22,7 @@ import Project.Client.Interfaces.IConnectionEvents;
 import Project.Client.Interfaces.IMessageEvents;
 import Project.Client.Interfaces.IPlayerEvents;
 import Project.Client.Interfaces.IGameFlowEvents;
+import Project.Client.Interfaces.IGameSettingsEvents;
 import Project.Client.Interfaces.IGameTimerEvents;
 import java.util.Comparator;
 import java.util.List;
@@ -30,6 +31,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import Project.Common.BoolPayload;
 import Project.Common.PointsPayload;
+import Project.Common.SettingsPayload;
 
 /**
  * Terminal input stays on the main thread; one background thread receives
@@ -56,6 +58,9 @@ public enum Client {
     // kk753 12/13/2026 - latest phase from the server, used to mark spectators in
     // the roster
     private Phase currentPhase = Phase.INACTIVE;
+    // kk753 12/13/2026 - last settings received from the server
+    private volatile boolean rps5Enabled;
+    private volatile boolean cooldownEnabled;
     private long clientId = Constants.DEFAULT_CLIENT_ID;
     private final java.util.concurrent.ConcurrentHashMap<Long, User> knownUsers = new java.util.concurrent.ConcurrentHashMap<>();
     // kk753 12/12/2026 - views registered by the Swing UI; CopyOnWriteArrayList is
@@ -70,7 +75,10 @@ public enum Client {
         RESET("/reset"),
         PICK("/pick"),
         // kk753 12/13/2026 - terminal versions of the Mark Away / Return button
-        AWAY("/away"), BACK("/back");
+        AWAY("/away"), BACK("/back"),
+        // kk753 12/13/2026 - terminal versions of the creator's settings checkboxes
+        RPS5("/rps5"), COOLDOWN("/cooldown");
+
 
         private final String trigger;
 
@@ -330,10 +338,12 @@ public enum Client {
                 return true;
             case PICK:
                 String choice = arguments.trim().toLowerCase();
-                if (choice.equals("r") || choice.equals("p") || choice.equals("s")) {
+                // kk753 12/13/2026 - l (lizard) and k (Spock) are sent too; the server decides
+                // if they're allowed yet
+                if (choice.matches("[rpslk]")) {
                     sendPick(choice);
                 } else {
-                    showCommandReply("Use /pick r, p, or s");
+                    showCommandReply("Use /pick r, p, s, l (lizard) or k (Spock)");
                 }
                 return true;
             // kk753 12/13/2026 - /away and /back send the same request as the roster button
@@ -342,6 +352,19 @@ public enum Client {
                 return true;
             case BACK:
                 sendAway(false);
+                return true;
+            // kk753 12/13/2026 - /rps5 on|off and /cooldown on|off keep the other setting
+            // as it is
+            case RPS5:
+            case COOLDOWN:
+                String value = arguments.trim().toLowerCase();
+                if (!value.equals("on") && !value.equals("off")) {
+                    showCommandReply("Use " + command.trigger + " on or " + command.trigger + " off");
+                    return true;
+                }
+                boolean on = value.equals("on");
+                sendSettings(command == Command.RPS5 ? on : rps5Enabled,
+                        command == Command.COOLDOWN ? on : cooldownEnabled);
                 return true;
             case REVERSE:
                 sendReverse(arguments);
@@ -427,6 +450,25 @@ public enum Client {
         BoolPayload payload = new BoolPayload();
         payload.setPayloadType(PayloadType.AWAY);
         payload.setValue(away);
+        sendToServer(payload);
+    }
+
+
+    // kk753 12/13/2026 - asks to change the session settings; the server only
+    // accepts it from the creator
+    /**
+     * Send the creator's requested settings. The server checks the sender and
+     * phase.
+     *
+     * @param rps5     true to allow Lizard and Spock from round 3
+     * @param cooldown true to block repeating last round's pick
+     * @throws IOException if the request cannot be written
+     */
+    public void sendSettings(boolean rps5, boolean cooldown) throws IOException {
+        SettingsPayload payload = new SettingsPayload();
+        payload.setPayloadType(PayloadType.SETTINGS);
+        payload.setRps5(rps5);
+        payload.setCooldown(cooldown);
         sendToServer(payload);
     }
 
@@ -559,6 +601,10 @@ public enum Client {
             // kk753 12/13/2026 - accepted away status for a user
             case PLAYER_AWAY_STATUS:
                 processPlayerAwayStatus((BoolPayload) payload);
+                break;
+            // kk753 12/13/2026 - session creator and settings
+            case SETTINGS_SYNC:
+                processSettings((SettingsPayload) payload);
                 break;
             case POINTS:
                 processPoints((PointsPayload) payload);
@@ -693,11 +739,42 @@ public enum Client {
      * 
      * @param payload the confirmation sent to this client alone
      */
-    private void processPickConfirmation(Payload payload) {
+        private void processPickConfirmation(Payload payload) {
         String choice = payload.getMessage();
-        String name = "r".equals(choice) ? "rock" : "p".equals(choice) ? "paper" : "scissors";
+        // kk753 12/13/2026 - includes the RPS-5 picks and tells the game view which pick was accepted
+        String name = switch (choice) {
+            case "r" -> "rock";
+            case "p" -> "paper";
+            case "s" -> "scissors";
+            case "l" -> "lizard";
+            default -> "Spock";
+        };
         LoggerUtil.INSTANCE.info(TextFX.colorize("You picked " + name, TextFX.Color.GREEN));
         passToUICallback(IMessageEvents.class, listener -> listener.onMessage("You picked " + name, false));
+        passToUICallback(IGameSettingsEvents.class, listener -> listener.onPickConfirmed(choice));
+    }
+
+    // kk753 12/13/2026 - stores the settings and shows the creator in the terminal and the UI
+    /**
+     * Save and display the session creator and settings sent by the server.
+     *
+     * @param payload the creator ID and both settings
+     */
+    private void processSettings(SettingsPayload payload) {
+        rps5Enabled = payload.isRps5();
+        cooldownEnabled = payload.isCooldown();
+        long creatorId = payload.getClientId();
+        User creator = knownUsers.get(creatorId);
+        String creatorName = creator == null ? "" : creator.getDisplayName();
+        if (creator != null) {
+            LoggerUtil.INSTANCE.info(TextFX.colorize("Creator: " + creatorName + " | RPS-5: "
+                    + (rps5Enabled ? "on" : "off") + " | Cooldown: " + (cooldownEnabled ? "on" : "off"),
+                    TextFX.Color.CYAN));
+        }
+        boolean rps5 = rps5Enabled;
+        boolean cooldown = cooldownEnabled;
+        passToUICallback(IGameSettingsEvents.class,
+                listener -> listener.onSettingsChanged(creatorId, creatorName, rps5, cooldown));
     }
 
     // kk753 12/07/2026 - shows the current round number
@@ -858,6 +935,8 @@ public enum Client {
             // kk753 12/12/2026 - forget the old round and tell the window it disconnected
             roundNumber = 0;
             currentPhase = Phase.INACTIVE;
+            rps5Enabled = false;
+            cooldownEnabled = false;
             passToUICallback(IConnectionEvents.class, listener -> listener.onConnectionChanged(false, ""));
             // System.out.println("Disconnected");
             LoggerUtil.INSTANCE.info(TextFX.colorize("Disconnected", TextFX.Color.YELLOW));

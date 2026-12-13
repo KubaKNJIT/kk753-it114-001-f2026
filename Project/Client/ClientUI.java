@@ -62,7 +62,9 @@ public final class ClientUI extends JPanel implements IConnectionEvents {
     // as the terminal commands
     private final GameView game = new GameView(this::updateView,
             () -> enqueue(() -> send(client::sendReady)),
-            choice -> enqueue(() -> send(() -> client.sendPick(choice))));
+            choice -> enqueue(() -> send(() -> client.sendPick(choice))),
+            // kk753 12/13/2026 - the creator's checkboxes send both settings together
+            (rps5, cooldown) -> enqueue(() -> send(() -> client.sendSettings(rps5, cooldown))));
     private boolean closed;
 
     /** Assemble the connection, identity, and chat-and-game cards on the EDT. */

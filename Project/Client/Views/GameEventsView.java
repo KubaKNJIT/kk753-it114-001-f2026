@@ -105,8 +105,9 @@ public final class GameEventsView extends JPanel implements IMessageEvents, IGam
             return;
         }
         long left = Math.max(0, (endTimeNanos - System.nanoTime()) / NANOS_PER_MILLISECOND);
-        timerLabel.setText("Time: " + ((left + MILLIS_PER_SECOND - 1) / MILLIS_PER_SECOND) + "s approx.");
-        if (left == 0) {
+        // kk753 12/13/2026 - names which countdown is running
+        String label = lastPhase == Phase.READY ? "Ready check countdown: " : "Round countdown: ";
+        timerLabel.setText(label + ((left + MILLIS_PER_SECOND - 1) / MILLIS_PER_SECOND) + "s approx.");        if (left == 0) {
             displayTimer.stop();
         }
     }
