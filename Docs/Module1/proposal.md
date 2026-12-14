@@ -14,4 +14,4 @@
 - Milestone 3
   - (add link to milestone3.pdf from milestone3 branch)
 - Demo Link
-  - (add youtube link to unlisted or public demo) Note you'll need to verify your youtube account to upload videos > 15mins
+  - https://youtu.be/wFeJXS_nGD0
