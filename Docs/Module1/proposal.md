@@ -1,5 +1,5 @@
 ## Project Name: Rock, Paper, and Scissors
-### Project Summary: (Copy from proposal)
+### Project Summary: Rock Paper Scissors game where players connect to a server through a UI, ready up, then select their picks. The session creator, the first person to ready up, gets to enable two settings for either extended RPS-5 (Lizard and Spock) and then a choice cooldown. Spectating mode where players can only interact in a dedicated spectating chat. The chat being in the same overall chat but only visible to other spectators. 
 ### Github Link: (main branch with your final project)
 ### Your Name: Kuba Kulig
 ### Course/Section: IT265001
