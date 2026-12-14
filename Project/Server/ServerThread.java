@@ -17,6 +17,7 @@ import Project.Common.LoggerUtil;
 import Project.Common.BoolPayload;
 import Project.Common.Phase;
 import Project.Common.PointsPayload;
+import Project.Common.SettingsPayload;
 
 /** Owns one socket, its object streams, read loop, and resource cleanup. */
 public class ServerThread extends Thread {
@@ -133,6 +134,14 @@ public class ServerThread extends Thread {
             case READY:
                 processReady();
                 break;
+            // kk753 12/13/2026 - settings change request from the session creator
+            case SETTINGS:
+                processSettings((SettingsPayload) payload);
+                break;
+            // kk753 12/13/2026 - away request
+            case AWAY:
+                processAway((BoolPayload) payload);
+                break;
             case RESET:
                 processReset();
                 break;
@@ -177,6 +186,32 @@ public class ServerThread extends Thread {
     private void processReady() {
         if (isRegistered()) {
             Server.INSTANCE.handleReady(this);
+        }
+    }
+
+    // kk753 12/13/2026 - passes this connection's away request to Server
+    /**
+     * Send the Away intent for this registered connection to Server.
+     * 
+     * @param payload whether this connection's user wants to be away
+     */
+    private void processAway(BoolPayload payload) {
+        if (isRegistered()) {
+            Server.INSTANCE.handleAway(this, payload.getValue());
+        }
+    }
+
+
+    // kk753 12/13/2026 - passes a settings change request to Server
+    /**
+     * Pass this connection's settings request to Server; GameServer checks it is
+     * the creator.
+     * 
+     * @param payload the requested RPS-5 and cooldown values
+     */
+    private void processSettings(SettingsPayload payload) {
+        if (isRegistered()) {
+            Server.INSTANCE.handleSettings(this, payload.isRps5(), payload.isCooldown());
         }
     }
 
@@ -348,6 +383,41 @@ public class ServerThread extends Thread {
         return sendToClient(payload);
     }
 
+    // kk753 12/13/2026 - tells this client whether a user is away
+    /**
+     * Bundle the accepted public Away status for this recipient.
+     * 
+     * @param clientId the affected user
+     * @param away     true while the affected user is away
+     * @return true if this connection wrote the update
+     */
+    protected boolean sendAwayStatus(long clientId, boolean away) {
+        BoolPayload payload = new BoolPayload();
+        payload.setPayloadType(PayloadType.PLAYER_AWAY_STATUS);
+        payload.setClientId(clientId);
+        payload.setValue(away);
+        return sendToClient(payload);
+    }
+
+
+    // kk753 12/13/2026 - tells this client the session creator and current settings
+    /**
+     * Bundle the session creator and settings for this recipient.
+     * 
+     * @param creatorId the session creator, or DEFAULT_CLIENT_ID when there is none
+     * @param rps5      whether RPS-5 is on
+     * @param cooldown  whether the cooldown is on
+     * @return true after a local write
+     */
+    protected boolean sendSettings(long creatorId, boolean rps5, boolean cooldown) {
+        SettingsPayload payload = new SettingsPayload();
+        payload.setPayloadType(PayloadType.SETTINGS_SYNC);
+        payload.setClientId(creatorId);
+        payload.setRps5(rps5);
+        payload.setCooldown(cooldown);
+        return sendToClient(payload);
+    }
+
     // kk753 12/07/2026 - sends one player's score total
     /**
      * Bundle GameServer-owned points for this recipient.
@@ -405,6 +475,22 @@ public class ServerThread extends Thread {
         Payload payload = new Payload();
         payload.setPayloadType(PayloadType.ROUND_SYNC);
         payload.setMessage(String.valueOf(round));
+        return sendToClient(payload);
+    }
+
+    // kk753 12/12/2026 - sends the time left on the current deadline for the UI
+    // countdown
+    /**
+     * Bundle an approximate countdown for one recipient's display.
+     * GameServer alone decides when its TimerTask expires.
+     * 
+     * @param milliseconds remaining time, carried in the message
+     * @return true after a local write
+     */
+    protected boolean sendTimerSync(int milliseconds) {
+        Payload payload = new Payload();
+        payload.setPayloadType(PayloadType.TIMER_SYNC);
+        payload.setMessage(String.valueOf(milliseconds));
         return sendToClient(payload);
     }
 

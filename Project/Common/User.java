@@ -10,6 +10,8 @@ public class User implements java.io.Serializable {
     private final String clientName;
     // kk753 12/07/2026
     private volatile boolean ready;
+    //kk753 12/13/2026
+    private volatile boolean away;
     private volatile int points;
     private volatile boolean submitted;
     private volatile boolean eliminated;
@@ -46,6 +48,54 @@ public class User implements java.io.Serializable {
      */
     public void setReady(boolean ready) {
         this.ready = ready;
+    }
+
+    // kk753 12/13/2026 - away status accessors
+    /** Return whether this connected user has stepped away from play. */
+    public boolean isAway() {
+        return away;
+    }
+
+    /**
+     * Store the accepted presence value for this connected user.
+     * 
+     * @param away true while the user is away
+     */
+    public void setAway(boolean away) {
+        this.away = away;
+    }
+
+    // kk753 12/13/2026 - display-only flag the client sets on roster copies;
+    // transient, so it is never sent
+    private transient boolean spectator;
+
+    /** Return whether this user is watching the current game without playing. */
+    public boolean isSpectator() {
+        return spectator;
+    }
+
+    /**
+     * Mark a roster copy as a spectator for display.
+     * 
+     * @param spectator true while watching an active game without playing
+     */
+    public void setSpectator(boolean spectator) {
+        this.spectator = spectator;
+    }
+
+
+    // kk753 12/13/2026 - server-only: last round's confirmed pick, used by the
+    // cooldown; transient, never sent
+    private transient String lastChoice;
+
+    /** @return the pick this player confirmed last round, or null */
+    public String getLastChoice() {
+        return lastChoice;
+    }
+
+    /** @param lastChoice the pick confirmed last round, or null to clear it */
+    public void setLastChoice(String lastChoice) {
+        this.lastChoice = lastChoice;
     }
 
     // kk753 12/07/2026 - score, pick and elimination accessors

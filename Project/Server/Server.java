@@ -97,6 +97,8 @@ public enum Server {
         // kk753 12/07/2026 - send the newcomer the current game phase and readiness
         try {
             gameServer.syncTo(client.getClientId());
+            // kk753 12/13/2026 - announce a mid-game arrival as a spectator
+            gameServer.onSpectatorJoined(client.getUser());
         } finally {
             processDisconnectedBuffer();
         }
@@ -171,6 +173,42 @@ public enum Server {
         }
     }
 
+    // kk753 12/13/2026 - forwards a registered client's away request to GameServer
+    /**
+     * Forward this registered connection's Away intent under the server lock.
+     * 
+     * @param sender the requesting connection
+     * @param away   the requested participation status
+     */
+    protected synchronized void handleAway(ServerThread sender, boolean away) {
+        if (connectedClients.get(sender.getClientId()) == sender) {
+            try {
+                gameServer.handleAway(sender.getUser(), away);
+            } finally {
+                processDisconnectedBuffer();
+            }
+        }
+    }
+
+
+    // kk753 12/13/2026 - forwards a settings change request to GameServer
+    /**
+     * Forward this registered connection's settings request under the server lock.
+     * 
+     * @param sender   the requesting connection
+     * @param rps5     requested RPS-5 value
+     * @param cooldown requested cooldown value
+     */
+    protected synchronized void handleSettings(ServerThread sender, boolean rps5, boolean cooldown) {
+        if (connectedClients.get(sender.getClientId()) == sender) {
+            try {
+                gameServer.handleSettings(sender.getUser(), rps5, cooldown);
+            } finally {
+                processDisconnectedBuffer();
+            }
+        }
+    }
+
     // kk753 12/07/2026 - forwards a registered client's /reset to GameServer
     /**
      * Forward a registered client's RESET request; GameServer decides eligibility.
@@ -225,8 +263,31 @@ public enum Server {
      * @param text   the chat text supplied by that client
      */
     protected synchronized void handleMessage(ServerThread sender, String text) {
+        // kk753 12/13/2026 - spectator chat only reaches other spectators; players
+        // never see it
+        if (gameServer.isSpectator(sender.getUser())) {
+            sendToSpectators(sender.getClientId(), "[Spectator] " + sender.getDisplayName() + ": " + text);
+            return;
+        }
         String message = sender.getDisplayName() + ": " + text;
         sendBroadcast(sender.getClientId(), message);
+    }
+
+    // kk753 12/13/2026 - multicast: sends a message only to the users GameServer
+    // says are spectators
+    /**
+     * Send a chat message to every current spectator and none of the players.
+     * 
+     * @param clientId the sender's ID
+     * @param message  the text to deliver
+     */
+    private void sendToSpectators(long clientId, String message) {
+        for (ServerThread recipient : List.copyOf(connectedClients.values())) {
+            if (gameServer.isSpectator(recipient.getUser()) && !recipient.sendMessage(clientId, message)) {
+                removeClient(recipient);
+            }
+        }
+        processDisconnectedBuffer();
     }
 
     /**
@@ -320,20 +381,19 @@ public enum Server {
         sendPass(recipient -> recipient.sendLeaveNotice(departed.getUser()));
     }
 
+    // kk753 12/12/2026 - uses the shared port settings from Constants
     /** Validate the optional port argument and start the server. */
     public static void main(String[] args) {
-        int port = 3000;
+        int port = Constants.DEFAULT_PORT;
         try {
             if (args.length > 0) {
                 port = Integer.parseInt(args[0]);
             }
-            if (port < 1 || port > 65535) {
-                // System.out.println("Port must be between 1 and 65535");
-                LoggerUtil.INSTANCE.info("Port must be between 1 and 65535");
+            if (port < Constants.MIN_PORT || port > Constants.MAX_PORT) {
+                LoggerUtil.INSTANCE.info("Port must be between " + Constants.MIN_PORT + " and " + Constants.MAX_PORT);
                 return;
             }
         } catch (NumberFormatException e) {
-            // System.out.println("Port must be a whole number");
             LoggerUtil.INSTANCE.info("Port must be a whole number");
             return;
         }
