@@ -8,7 +8,7 @@
 ### Proposal Checklist and Evidence
 
 - Milestone 1
-  - (add link to milestone1.pdf from milestone1 branch)  
+  - https://kubaknjit.github.io/kk753-it114-001-f2026/Docs/Module1/IT114-Module1-Getting-Started.pdf
 - Milestone 2
   - (add link to milestone2.pdf from milestone2 branch)
 - Milestone 3
